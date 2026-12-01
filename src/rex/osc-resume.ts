@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
-import { isAbsolute } from "node:path";
+import { isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { getRexAgentsConfigDir } from "../core/config.ts";
 
 const MAX_SEQUENCE_BYTES = 2048;
 const MAX_ARGV_ELEMENTS = 64;
@@ -86,27 +88,22 @@ export function shouldUnsetOsc7577ForChild(options: {
 }
 
 /**
- * Generate ready-to-paste Rex `init.lua` trust rules so Rex resumes Pi sessions
- * started in retained panes / worktree sessions.
+ * Rex `init.lua` rule for the worktree Pi resume command.
+ * `pi --session <uuid>` cannot match a command that also has `-e`.
  */
-export function formatRexResumeTrustLua(options?: {
-  agentDir?: string;
-  sessionDir?: string;
-}): string {
-  const lines = [
-    "-- Trust Pi sessions reported via OSC 7577 (add to ~/.config/rex/init.lua)",
-    "local function trust_pi(name, ...)",
-    '  rex.set("resume.trust.pi_" .. name, { command = { "pi", ... } })',
-    "end",
-    "",
-    "local id = rex.match.uuid",
-    'trust_pi("plain", "--session", id)',
-    'trust_pi("readonly", "--session", id, "-t", "read,grep,find,ls")',
-  ];
-  if (options?.agentDir && options?.sessionDir) {
-    lines.push(
-      `trust_pi("custom_dir", "--agent-dir", ${JSON.stringify(options.agentDir)}, "--session-dir", ${JSON.stringify(options.sessionDir)}, "--session", id)`,
-    );
-  }
-  return lines.join("\n");
+export function formatRexResumeTrustLua(): string {
+  const childEntry = fileURLToPath(new URL("../extension/child.ts", import.meta.url));
+  const worktrees = join(getRexAgentsConfigDir(), "worktrees");
+  return [
+    "-- Trust the worktree Pi resume command (add to ~/.config/rex/init.lua)",
+    'rex.set("resume.trust.pi_worktree", {',
+    `  command = { "pi", "--session", rex.match.uuid, "-e", ${JSON.stringify(childEntry)} },`,
+    `  dir = ${JSON.stringify(worktrees)},`,
+    "  flags = {",
+    '    ["--tools"] = { "keep", values = 1 },',
+    '    ["--append-system-prompt"] = { "keep", values = 1 },',
+    '    ["--system-prompt"] = { "keep", values = 1 },',
+    "  },",
+    "})",
+  ].join("\n");
 }

@@ -1,7 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import type { SubagentSessionMode } from "./catalog.ts";
 
 export interface PiToolPolicy {
@@ -129,6 +129,124 @@ export function seedChildSessionFile(options: {
     };
     writeFileSync(options.childSessionFile, `${JSON.stringify(header)}\n`, { mode: 0o600 });
   }
+}
+
+export function defaultAgentDir(): string {
+  return join(homedir(), ".pi", "agent");
+}
+
+export function defaultSessionDir(cwd: string, agentDir = defaultAgentDir()): string {
+  const resolvedCwd = resolve(cwd);
+  const resolvedAgentDir = resolve(agentDir);
+  const encoded = `--${resolvedCwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
+  return join(resolvedAgentDir, "sessions", encoded);
+}
+
+export interface WorktreePiSessionFile {
+  id: string;
+  file: string;
+}
+
+function entryId(used: Set<string>): string {
+  for (let i = 0; i < 100; i++) {
+    const id = randomBytes(4).toString("hex");
+    if (!used.has(id)) {
+      used.add(id);
+      return id;
+    }
+  }
+  const id = randomUUID();
+  used.add(id);
+  return id;
+}
+
+function lastTreeId(lines: readonly string[], used: Set<string>): string | null {
+  let parentId: string | null = null;
+  for (const line of lines) {
+    try {
+      const entry = JSON.parse(line) as { type?: string; id?: string };
+      if (typeof entry.id === "string") used.add(entry.id);
+      if (entry.type !== "session" && typeof entry.id === "string") parentId = entry.id;
+    } catch {
+      continue;
+    }
+  }
+  return parentId;
+}
+
+export function writeWorktreePiSession(options: {
+  cwd: string;
+  provider: string;
+  modelId: string;
+  thinkingLevel: string;
+  taskText: string;
+  sessionMode?: SubagentSessionMode;
+  parentSessionFile?: string;
+}): WorktreePiSessionFile {
+  const id = randomUUID();
+  const now = new Date().toISOString();
+  const cwd = resolve(options.cwd);
+  const dir = defaultSessionDir(cwd);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = join(dir, `${now.replace(/[:.]/g, "-")}_${id}.jsonl`);
+
+  let lines: string[] = [];
+  const mode = options.sessionMode ?? "standalone";
+  if (mode === "fork" && options.parentSessionFile && existsSync(options.parentSessionFile)) {
+    const rawLines = readFileSync(options.parentSessionFile, "utf8")
+      .split(/\r?\n/)
+      .filter((line) => line.trim().length > 0);
+    if (rawLines.length > 0) {
+      try {
+        const header = JSON.parse(rawLines[0] ?? "") as Record<string, unknown>;
+        lines = [
+          JSON.stringify({
+            ...header,
+            id,
+            timestamp: now,
+            cwd,
+            parentSession: options.parentSessionFile,
+          }),
+          ...rawLines.slice(1),
+        ];
+      } catch {
+        lines = [];
+      }
+    }
+  }
+  if (lines.length === 0) {
+    const header: Record<string, unknown> = {
+      type: "session",
+      version: 3,
+      id,
+      timestamp: now,
+      cwd,
+    };
+    if (mode !== "standalone" && options.parentSessionFile) header.parentSession = options.parentSessionFile;
+    lines = [JSON.stringify(header)];
+  }
+
+  const used = new Set<string>();
+  let parentId = lastTreeId(lines, used);
+  const append = (entry: Record<string, unknown>): void => {
+    const nextId = entryId(used);
+    lines.push(JSON.stringify({ ...entry, id: nextId, parentId, timestamp: now }));
+    parentId = nextId;
+  };
+  append({ type: "model_change", provider: options.provider, modelId: options.modelId });
+  append({ type: "thinking_level_change", thinkingLevel: options.thinkingLevel });
+  if (options.taskText.length > 0) {
+    append({
+      type: "message",
+      message: {
+        role: "user",
+        content: [{ type: "text", text: options.taskText }],
+        timestamp: Date.parse(now),
+      },
+    });
+  }
+  writeFileSync(file, `${lines.join("\n")}\n`, { mode: 0o600 });
+  return { id, file };
 }
 
 export function getArtifactDir(options: {

@@ -569,20 +569,25 @@ export async function launchSubagent(
   }
 
   const localAgentDir = join(effectiveCwd, ".pi", "agent");
-  const subagentSessionFile = allocateChildSessionFile({
-    parentSessionDir: existsSync(localAgentDir) ? join(localAgentDir, "sessions") : parentSessionDir,
-    separateChildSessions: deps.config.behavior.separateChildSessions,
-    id: runId,
-  });
-
-  seedChildSessionFile({
-    childSessionFile: subagentSessionFile,
-    sessionMode,
-    parentSessionFile: ctx.sessionManager.getSessionFile(),
-    cwd: effectiveCwd,
-  });
-
   const driver = getHarnessDriver(agentDefs?.cli, agentDefs?.commandTemplate);
+  const piWorktree = isWorktree && driver.id === "pi";
+  const subagentSessionFile = piWorktree
+    ? ""
+    : allocateChildSessionFile({
+        parentSessionDir: existsSync(localAgentDir) ? join(localAgentDir, "sessions") : parentSessionDir,
+        separateChildSessions: deps.config.behavior.separateChildSessions,
+        id: runId,
+      });
+
+  if (!piWorktree) {
+    seedChildSessionFile({
+      childSessionFile: subagentSessionFile,
+      sessionMode,
+      parentSessionFile: ctx.sessionManager.getSessionFile(),
+      cwd: effectiveCwd,
+    });
+  }
+
   const initialPlan = plans[0];
   const identity = agentDefs ? (agentDefs.body ?? null) : (input.systemPrompt ?? null);
   const taskDelivery: "direct" | "artifact" =
@@ -637,11 +642,17 @@ export async function launchSubagent(
     skillsOverride: input.skills,
     resumeSessionId: input.resumeSessionId,
     isWorktree,
+    parentSessionFile: ctx.sessionManager.getSessionFile(),
+    sessionMode,
   };
 
   const built = driver.buildCommand(launchCtx);
+  const sessionFile = built.sessionFile ?? subagentSessionFile;
+  if (!sessionFile) {
+    throw new Error("Pi worktree launch did not create a session file.");
+  }
   if (built.piToolPolicy) {
-    writeLaunchPolicy(subagentSessionFile, built.piToolPolicy);
+    writeLaunchPolicy(sessionFile, built.piToolPolicy);
   }
 
   const scriptPath = join(artifactDir, `launch-${runId}-1.sh`);
@@ -680,7 +691,7 @@ export async function launchSubagent(
     blockId: launched.blockId,
     worktreeSession: launched.worktreeSession,
     cwd: effectiveCwd,
-    sessionFile: subagentSessionFile,
+    sessionFile,
     artifactDir,
     sentinelFile: built.sentinelFile,
     activityFile: built.activityFile,
@@ -742,7 +753,7 @@ export async function launchSubagent(
     thinking: initialPlan.thinking,
     rexSessionId: launched.sessionId,
     blockId: launched.blockId,
-    sessionFile: subagentSessionFile,
+    sessionFile,
     ...(worktreeRecord
       ? { worktreePath: worktreeRecord.path, worktreeBranch: worktreeRecord.branch }
       : {}),

@@ -1,4 +1,4 @@
-import type { AgentDefinition } from "../core/catalog.ts";
+import type { AgentDefinition, SubagentSessionMode } from "../core/catalog.ts";
 import type { CompletionResult } from "../core/completion.ts";
 import type { RuntimeAttemptPlan } from "../core/routing.ts";
 import type { PiToolPolicy } from "../core/session.ts";
@@ -42,6 +42,8 @@ export interface SubagentLaunchContext {
   skillsOverride?: string;
   resumeSessionId?: string;
   isWorktree: boolean;
+  parentSessionFile?: string;
+  sessionMode?: SubagentSessionMode;
 }
 
 export interface BuiltHarnessCommand {

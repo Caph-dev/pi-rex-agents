@@ -5,6 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { shellQuote } from "../../src/core/host-text.ts";
+import { worktreeSeededTask } from "../../src/extension/child.ts";
 import { getHarnessDriver } from "../../src/harness/registry.ts";
 import type { SubagentLaunchContext } from "../../src/harness/types.ts";
 import { writeChildLaunchScript } from "../../src/rex/surface.ts";
@@ -291,7 +292,50 @@ describe("Harness drivers & launch script env hygiene", () => {
     assert.equal(built.command.includes("Map the auth flow"), false);
     assert.ok(built.scriptPreamble.includes("unset PI_CODING_AGENT_DIR"));
     assert.ok(built.scriptPreamble.includes("unset PI_CODING_AGENT_SESSION_DIR"));
+    assert.ok(built.scriptPreamble.includes("export PI_REX_AGENT_WORKTREE=1"));
     assert.equal(built.sessionFile, sessionFile);
+  });
+
+  it("keeps a forked worktree transcript under the reported session id", () => {
+    const parent = join(tempDir, "parent.jsonl");
+    const kept = {
+      type: "message",
+      id: "parentmsg",
+      parentId: null,
+      message: { role: "user", content: "old prompt" },
+    };
+    writeFileSync(
+      parent,
+      `${JSON.stringify({ type: "session", version: 3, id: "parent-session", cwd: "/old" })}\n${JSON.stringify(kept)}\n`,
+    );
+    const driver = getHarnessDriver("pi");
+    const built = driver.buildCommand(
+      baseContext({
+        isWorktree: true,
+        taskDelivery: "direct",
+        task: "Continue in the worktree",
+        parentSessionFile: parent,
+        sessionMode: "fork",
+      }),
+    );
+    const tokens = piTokens(built.command);
+    const sessionId = tokens[tokens.indexOf("--session") + 1];
+    assert.deepEqual(tokens, ["pi", "--session", sessionId, "-e", "/ext/child.ts"]);
+    const sessionFile = sessionPathFromPreamble(built.scriptPreamble);
+    const lines = readFileSync(sessionFile, "utf8")
+      .split("\n")
+      .filter((line) => line.length > 0)
+      .map((line) => JSON.parse(line) as { type?: string; id?: string; parentSession?: string; message?: { content?: unknown } });
+    assert.equal(lines[0]?.type, "session");
+    assert.equal(lines[0]?.id, sessionId);
+    assert.equal(lines[0]?.parentSession, parent);
+    assert.equal(lines.some((line) => line.id === "parentmsg"), true);
+    const text = lines
+      .filter((line) => line.type === "message")
+      .map((line) => JSON.stringify(line.message?.content))
+      .join("\n");
+    assert.ok(text.includes("old prompt"));
+    assert.ok(text.includes("Continue in the worktree"));
   });
 
   it("builds Claude, Codex, OpenCode, Grok, and custom generic harness commands", () => {
@@ -309,5 +353,28 @@ describe("Harness drivers & launch script env hygiene", () => {
 
     const aider = getHarnessDriver("aider", "aider --yes --model {model} --message-file {task}").buildCommand(baseContext());
     assert.ok(aider.command.includes("aider --yes --model claude-sonnet-4-6 --message-file"));
+  });
+});
+
+describe("seeded worktree task", () => {
+  it("submits the leaf user message and skips a branch that already has a reply", () => {
+    assert.equal(
+      worktreeSeededTask([
+        { type: "model_change" },
+        { type: "message", message: { role: "assistant", content: "done" } },
+      ]),
+      null,
+    );
+    assert.equal(
+      worktreeSeededTask([
+        { type: "message", message: { role: "assistant", content: "old" } },
+        {
+          type: "message",
+          message: { role: "user", content: [{ type: "text", text: "Continue in the worktree" }] },
+        },
+      ]),
+      "Continue in the worktree",
+    );
+    assert.equal(worktreeSeededTask([]), null);
   });
 });

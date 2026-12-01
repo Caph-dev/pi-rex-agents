@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { shellQuote } from "../core/host-text.ts";
-import { findLastAssistantMessage, resolveArtifactFileName } from "../core/session.ts";
+import { findLastAssistantMessage, resolveArtifactFileName, writeWorktreePiSession } from "../core/session.ts";
 import type {
   BuiltHarnessCommand,
   HarnessDriver,
@@ -30,6 +30,25 @@ export function buildSubagentToolAllowlist(
     allow.add("rex_agent_notify");
   }
   return [...allow].join(",");
+}
+
+function worktreeUserText(context: SubagentLaunchContext): string {
+  const skills = (context.skillsOverride ?? context.agentDefs?.skills ?? "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .map((skill) => `/skill:${skill}`);
+  const body =
+    context.taskDelivery === "direct"
+      ? context.task
+      : [context.roleBlock, context.modeHint, context.task, context.summaryInstruction]
+          .filter((part) => Boolean(part && part.trim()))
+          .join("\n\n");
+  const parts = [...skills, body].filter((part) => part.length > 0);
+  if (parts.length === 0) return "";
+  if (!parts[0]?.startsWith("/skill:")) return parts.join("\n\n");
+  const [skill, ...rest] = parts;
+  return rest.length > 0 ? `${skill} ${rest.join("\n\n")}` : skill;
 }
 
 export function buildPiPromptArgs(options: {
@@ -66,27 +85,42 @@ export class PiHarnessDriver implements HarnessDriver {
       context.persistent && context.notify,
     );
 
-    const piBin = process.env.PI_BIN?.trim() || "pi";
+    const worktreeSession = context.isWorktree
+      ? writeWorktreePiSession({
+          cwd: context.effectiveCwd,
+          provider: context.runtimePlan.provider,
+          modelId: context.runtimePlan.modelId,
+          thinkingLevel: context.runtimePlan.thinking,
+          taskText: worktreeUserText(context),
+          sessionMode: context.sessionMode,
+          parentSessionFile: context.parentSessionFile,
+        })
+      : undefined;
+    const sessionFile = worktreeSession?.file ?? context.subagentSessionFile;
+    const piBin = context.isWorktree ? "pi" : (process.env.PI_BIN?.trim() || "pi");
     const parts = [
       shellQuote(piBin),
       "--session",
-      shellQuote(context.subagentSessionFile),
+      shellQuote(worktreeSession?.id ?? context.subagentSessionFile),
       "-e",
       shellQuote(context.childEntryPath),
-      "--name",
-      shellQuote(context.name.trim() || "rex-agent"),
     ];
+    if (!context.isWorktree) {
+      parts.push("--name", shellQuote(context.name.trim() || "rex-agent"));
+    }
 
     if (allowlist !== null) {
       parts.push("--tools", shellQuote(allowlist));
     }
 
-    const formattedModel = this.formatModel(context.runtimePlan);
-    if (formattedModel) {
-      parts.push("--model", shellQuote(formattedModel));
-    }
-    if (context.runtimePlan.thinking) {
-      parts.push("--thinking", shellQuote(context.runtimePlan.thinking));
+    if (!context.isWorktree) {
+      const formattedModel = this.formatModel(context.runtimePlan);
+      if (formattedModel) {
+        parts.push("--model", shellQuote(formattedModel));
+      }
+      if (context.runtimePlan.thinking) {
+        parts.push("--thinking", shellQuote(context.runtimePlan.thinking));
+      }
     }
 
     if (context.identity && context.identity.trim()) {
@@ -100,7 +134,11 @@ export class PiHarnessDriver implements HarnessDriver {
     const sentinelFile = join(context.artifactDir, `sentinel-${context.id}.done`);
 
     const envLines: string[] = [];
-    if (context.localAgentDir && existsSync(context.localAgentDir)) {
+    if (context.isWorktree) {
+      envLines.push("unset PI_CODING_AGENT_DIR");
+      envLines.push("unset PI_CODING_AGENT_SESSION_DIR");
+      envLines.push("export PI_REX_AGENT_WORKTREE=1");
+    } else if (context.localAgentDir && existsSync(context.localAgentDir)) {
       envLines.push(`export PI_CODING_AGENT_DIR=${shellQuote(context.localAgentDir)}`);
     } else if (process.env.PI_CODING_AGENT_DIR) {
       envLines.push(`export PI_CODING_AGENT_DIR=${shellQuote(process.env.PI_CODING_AGENT_DIR)}`);
@@ -118,7 +156,7 @@ export class PiHarnessDriver implements HarnessDriver {
     }
     envLines.push(`export PI_REX_AGENT_CLOSE_ON_DONE=${context.closeOnDone ? "1" : "0"}`);
     envLines.push(`export PI_REX_AGENT_DEPTH=${String(context.depth)}`);
-    envLines.push(`export PI_REX_AGENT_SESSION=${shellQuote(context.subagentSessionFile)}`);
+    envLines.push(`export PI_REX_AGENT_SESSION=${shellQuote(sessionFile)}`);
     envLines.push(`export PI_REX_AGENT_ACTIVITY_FILE=${shellQuote(activityFile)}`);
     if (context.acceptCommand) {
       envLines.push(`export PI_REX_AGENT_ACCEPT_CMD=${shellQuote(context.acceptCommand)}`);
@@ -132,29 +170,29 @@ export class PiHarnessDriver implements HarnessDriver {
       if (context.initialTaskId) envLines.push(`export PI_REX_AGENT_INITIAL_TASK_ID=${shellQuote(context.initialTaskId)}`);
     }
 
-    const fullTask =
-      context.taskDelivery === "direct"
-        ? context.task
-        : [context.roleBlock, context.modeHint, context.task, context.summaryInstruction]
-            .filter((part) => Boolean(part && part.trim()))
-            .join("\n\n");
-
-    let taskArg: string;
-    if (context.taskDelivery === "direct") {
-      taskArg = fullTask;
-    } else {
-      const taskPath = join(contextDir, resolveArtifactFileName(context.name, ".md"));
-      writeFileSync(taskPath, fullTask, { mode: 0o600 });
-      taskArg = `@${taskPath}`;
-    }
-
-    const promptArgs = buildPiPromptArgs({
-      effectiveSkills: context.skillsOverride ?? context.agentDefs?.skills,
-      taskDelivery: context.taskDelivery,
-      taskArg,
-    });
-    for (const arg of promptArgs) {
-      parts.push(shellQuote(arg));
+    if (!context.isWorktree) {
+      const fullTask =
+        context.taskDelivery === "direct"
+          ? context.task
+          : [context.roleBlock, context.modeHint, context.task, context.summaryInstruction]
+              .filter((part) => Boolean(part && part.trim()))
+              .join("\n\n");
+      let taskArg: string;
+      if (context.taskDelivery === "direct") {
+        taskArg = fullTask;
+      } else {
+        const taskPath = join(contextDir, resolveArtifactFileName(context.name, ".md"));
+        writeFileSync(taskPath, fullTask, { mode: 0o600 });
+        taskArg = `@${taskPath}`;
+      }
+      const promptArgs = buildPiPromptArgs({
+        effectiveSkills: context.skillsOverride ?? context.agentDefs?.skills,
+        taskDelivery: context.taskDelivery,
+        taskArg,
+      });
+      for (const arg of promptArgs) {
+        parts.push(shellQuote(arg));
+      }
     }
 
     const command = [
@@ -171,6 +209,7 @@ export class PiHarnessDriver implements HarnessDriver {
       sentinelFile,
       activityFile,
       scriptPreamble: envLines.join("\n"),
+      ...(worktreeSession ? { sessionFile: worktreeSession.file } : {}),
       piToolPolicy: {
         tools: allowlist,
         denyTools: [...context.denySet],
