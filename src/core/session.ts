@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { SubagentSessionMode } from "./catalog.ts";
@@ -136,7 +136,7 @@ export function defaultAgentDir(): string {
 }
 
 export function defaultSessionDir(cwd: string, agentDir = defaultAgentDir()): string {
-  const resolvedCwd = resolve(cwd);
+  const resolvedCwd = realpathSync(resolve(cwd));
   const resolvedAgentDir = resolve(agentDir);
   const encoded = `--${resolvedCwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
   return join(resolvedAgentDir, "sessions", encoded);
@@ -185,7 +185,7 @@ export function writeWorktreePiSession(options: {
 }): WorktreePiSessionFile {
   const id = randomUUID();
   const now = new Date().toISOString();
-  const cwd = resolve(options.cwd);
+  const cwd = realpathSync(resolve(options.cwd));
   const dir = defaultSessionDir(cwd);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = join(dir, `${now.replace(/[:.]/g, "-")}_${id}.jsonl`);

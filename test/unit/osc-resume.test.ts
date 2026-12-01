@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
-import { join } from "node:path";
+import { realpathSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
 import { getRexAgentsConfigDir } from "../../src/core/config.ts";
-import { DEFAULT_CHILD_ENTRY_PATH } from "../../src/extension/index.ts";
 import {
   formatOsc7577Clear,
   formatOsc7577Report,
@@ -66,19 +65,27 @@ describe("OSC 7577 formatting, child policy & Lua trust helper", () => {
   });
 
   it("trusts the worktree pi resume command", () => {
-    const childEntry = fileURLToPath(new URL("../../src/extension/child.ts", import.meta.url));
-    assert.equal(childEntry, DEFAULT_CHILD_ENTRY_PATH);
-    const worktrees = join(getRexAgentsConfigDir(), "worktrees");
     const lua = formatRexResumeTrustLua();
-    assert.equal(lua.includes("rex.match.any"), false);
-    assert.equal(lua.includes('trust_pi("plain"'), false);
-    assert.equal(lua.includes("--session-dir"), false);
-    assert.ok(lua.includes("rex.match.uuid"));
-    assert.ok(lua.includes(JSON.stringify(childEntry)));
-    assert.ok(lua.includes(JSON.stringify(worktrees)));
-    assert.ok(lua.includes('["--tools"] = { "keep", values = 1 }'));
-    assert.ok(lua.includes('["--append-system-prompt"] = { "keep", values = 1 }'));
-    assert.ok(lua.includes('["--system-prompt"] = { "keep", values = 1 }'));
-    assert.match(lua, /command = \{ "pi", "--session", rex\.match\.uuid, "-e", /);
+    assert.equal(
+      lua,
+      [
+        'rex.set("resume.trust.pi_rex_worktree", {',
+        '  command = { "pi", "--session", rex.match.uuid },',
+        `  dir = ${JSON.stringify(realWorktreesDir())},`,
+        "})",
+      ].join("\n"),
+    );
   });
 });
+
+function realWorktreesDir(path = resolve(join(getRexAgentsConfigDir(), "worktrees"))): string {
+  try {
+    return realpathSync(path);
+  } catch (error) {
+    const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
+    if (code !== "ENOENT") throw error;
+    const parent = dirname(path);
+    if (parent === path) throw error;
+    return join(realWorktreesDir(parent), basename(path));
+  }
+}

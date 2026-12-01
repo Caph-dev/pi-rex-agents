@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { shellQuote } from "../core/host-text.ts";
 import { findLastAssistantMessage, resolveArtifactFileName, writeWorktreePiSession } from "../core/session.ts";
 import type {
@@ -38,17 +38,42 @@ function worktreeUserText(context: SubagentLaunchContext): string {
     .map((item) => item.trim())
     .filter(Boolean)
     .map((skill) => `/skill:${skill}`);
-  const body =
+  const prompt = context.identity?.trim() ?? "";
+  const bodyParts =
     context.taskDelivery === "direct"
-      ? context.task
-      : [context.roleBlock, context.modeHint, context.task, context.summaryInstruction]
-          .filter((part) => Boolean(part && part.trim()))
-          .join("\n\n");
-  const parts = [...skills, body].filter((part) => part.length > 0);
+      ? [context.task]
+      : [context.roleBlock, context.modeHint, context.task, context.summaryInstruction];
+  const body = bodyParts.filter((part): part is string => Boolean(part && part.trim()));
+  if (prompt.length > 0 && !body.some((part) => part.trim() === prompt)) {
+    body.unshift(prompt);
+  }
+  const text = body.join("\n\n");
+  const parts = [...skills, text].filter((part) => part.length > 0);
   if (parts.length === 0) return "";
   if (!parts[0]?.startsWith("/skill:")) return parts.join("\n\n");
   const [skill, ...rest] = parts;
   return rest.length > 0 ? `${skill} ${rest.join("\n\n")}` : skill;
+}
+
+function writeWorktreePiSettings(cwd: string, childEntryPath: string): void {
+  const settingsPath = join(cwd, ".pi", "settings.json");
+  mkdirSync(dirname(settingsPath), { recursive: true });
+  let settings: Record<string, unknown> = {};
+  if (existsSync(settingsPath)) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(settingsPath, "utf8"));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`Malformed JSON in ${settingsPath}: ${message}`, { cause: error });
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error(`Invalid config in ${settingsPath}`);
+    }
+    settings = parsed as Record<string, unknown>;
+  }
+  settings.extensions = [childEntryPath];
+  writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
 }
 
 export function buildPiPromptArgs(options: {
@@ -85,9 +110,10 @@ export class PiHarnessDriver implements HarnessDriver {
       context.persistent && context.notify,
     );
 
-    const worktreeSession = context.isWorktree
+    const worktreeCwd = context.isWorktree ? realpathSync(resolve(context.effectiveCwd)) : undefined;
+    const worktreeSession = worktreeCwd
       ? writeWorktreePiSession({
-          cwd: context.effectiveCwd,
+          cwd: worktreeCwd,
           provider: context.runtimePlan.provider,
           modelId: context.runtimePlan.modelId,
           thinkingLevel: context.runtimePlan.thinking,
@@ -96,20 +122,22 @@ export class PiHarnessDriver implements HarnessDriver {
           parentSessionFile: context.parentSessionFile,
         })
       : undefined;
+    if (worktreeCwd) {
+      writeWorktreePiSettings(worktreeCwd, context.childEntryPath);
+    }
     const sessionFile = worktreeSession?.file ?? context.subagentSessionFile;
     const piBin = context.isWorktree ? "pi" : (process.env.PI_BIN?.trim() || "pi");
     const parts = [
       shellQuote(piBin),
       "--session",
       shellQuote(worktreeSession?.id ?? context.subagentSessionFile),
-      "-e",
-      shellQuote(context.childEntryPath),
     ];
     if (!context.isWorktree) {
+      parts.push("-e", shellQuote(context.childEntryPath));
       parts.push("--name", shellQuote(context.name.trim() || "rex-agent"));
     }
 
-    if (allowlist !== null) {
+    if (allowlist !== null && !context.isWorktree) {
       parts.push("--tools", shellQuote(allowlist));
     }
 
@@ -123,7 +151,7 @@ export class PiHarnessDriver implements HarnessDriver {
       }
     }
 
-    if (context.identity && context.identity.trim()) {
+    if (!context.isWorktree && context.identity && context.identity.trim()) {
       const flag = context.systemPromptMode === "replace" ? "--system-prompt" : "--append-system-prompt";
       const spPath = join(contextDir, resolveArtifactFileName(context.name, "-sysprompt.md"));
       writeFileSync(spPath, context.identity, { mode: 0o600 });
@@ -196,7 +224,7 @@ export class PiHarnessDriver implements HarnessDriver {
     }
 
     const command = [
-      `cd ${shellQuote(context.effectiveCwd)}`,
+      `cd ${shellQuote(worktreeCwd ?? context.effectiveCwd)}`,
       parts.join(" "),
       `__rex_exit=$?`,
       `echo "__REX_AGENT_DONE_\${__rex_exit}__"`,

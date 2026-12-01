@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { isAbsolute, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { getRexAgentsConfigDir } from "../core/config.ts";
 
 const MAX_SEQUENCE_BYTES = 2048;
@@ -87,23 +87,29 @@ export function shouldUnsetOsc7577ForChild(options: {
   return true;
 }
 
+function realDirectory(path: string): string {
+  const resolved = resolve(path);
+  try {
+    return realpathSync(resolved);
+  } catch (error) {
+    const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
+    if (code !== "ENOENT") throw error;
+    const parent = dirname(resolved);
+    if (parent === resolved) throw error;
+    return join(realDirectory(parent), basename(resolved));
+  }
+}
+
 /**
  * Rex `init.lua` rule for the worktree Pi resume command.
- * `pi --session <uuid>` cannot match a command that also has `-e`.
+ * The reported argv is `pi --session <uuid>` with no flags.
  */
 export function formatRexResumeTrustLua(): string {
-  const childEntry = fileURLToPath(new URL("../extension/child.ts", import.meta.url));
-  const worktrees = join(getRexAgentsConfigDir(), "worktrees");
+  const worktrees = realDirectory(join(getRexAgentsConfigDir(), "worktrees"));
   return [
-    "-- Trust the worktree Pi resume command (add to ~/.config/rex/init.lua)",
-    'rex.set("resume.trust.pi_worktree", {',
-    `  command = { "pi", "--session", rex.match.uuid, "-e", ${JSON.stringify(childEntry)} },`,
+    'rex.set("resume.trust.pi_rex_worktree", {',
+    '  command = { "pi", "--session", rex.match.uuid },',
     `  dir = ${JSON.stringify(worktrees)},`,
-    "  flags = {",
-    '    ["--tools"] = { "keep", values = 1 },',
-    '    ["--append-system-prompt"] = { "keep", values = 1 },',
-    '    ["--system-prompt"] = { "keep", values = 1 },',
-    "  },",
     "})",
   ].join("\n");
 }
