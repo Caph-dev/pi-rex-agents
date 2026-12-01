@@ -2,375 +2,191 @@
 
 [中文](README.zh.md)
 
-`pi-rex-agents` is a [Pi](https://github.com/earendil-works/pi) package. It starts a child coding agent in [Rex](https://www.superlogical.com/rex/docs/) and delivers the result to the Pi session that started it.
+pi-rex-agents starts a child coding agent in Rex and returns the result to the Pi session that started it.
 
-You keep typing in that parent session. The child runs in its own Rex block. `rex_agent` returns an id as soon as the block exists. The result arrives later as a `rex_agent_result` message. Do not sleep. Do not poll for it.
+## Run it once
 
-The package registers the `rex_agents` tool namespace. The aliases are `rex` and `subagents`. It also loads the skill in `skills/pi-rex-agents/SKILL.md`, which tells the parent model how to call those tools.
-
-## What the package does
-
-`agents/` contains four roles. `scout` reads the tree and does not edit. `reviewer` reads a diff and does not edit. `worker` edits and can run tests. `planner` stays open in its block until it calls `rex_agent_done` or you run `/rex-done`. A file in the project, or in the global agent directory, replaces a bundled role of the same name.
-
-A child without a worktree opens in the current Rex session. The default `panes.mode` is `grouped`. Those children share a window labeled **Agents**. That window holds at most `panes.maxPerTab` blocks. The default is 4. When every **Agents** window already holds that many blocks, the next child opens another **Agents** window.
-
-A child that writes in parallel with another writer needs its own Git worktree. Rex then opens a new session whose directory is that worktree. The branch must not already exist. The record is stored in `~/.pi/agent/rex-agents/worktrees.json`. A worktree launch uses only the first model. If that launch fails, the next model in a list is not tried.
-
-`model` accepts a single `provider/model-id`, a `task:` category, or a comma-separated fallback list. The categories are `coding`, `review`, `recon`, `qa`, `architecture`, and `docs`. `rex_agent_cancel` records the cancel before it stops the child. A fallback model does not start.
-
-`mode` is `task`, `interactive`, or `specialist`. The default is `task`. A task child exits and returns the result to the parent. An interactive child stays open until `/rex-done`, and the result returns to the parent. Set `mode` to `specialist` to keep one child open across tasks. `rex_agent_send` sends the next prompt only while that specialist is idle. `rex_agent_stop` closes it. At most `persistent.maxAgents` specialists stay open. The default is 3. `persistent` and `interactive` still launch a child, and the result includes one deprecation line.
-
-`accept.run` is a shell command. The child runs it in bash before it finishes. A non-zero exit is sent back to the child. The child may retry up to two times. The parent runs the same command again in the child directory only after a completed result. The default timeout is 120000 ms.
-
-A role can set `cli` to `pi`, `claude`, `codex`, `opencode`, or `grok`. Any other value runs the role's `command` template. If `command` is omitted, the template is `{cli} --model {model} {task}`. `rex_agent_interrupt` sends Escape. Only a `pi` child accepts that interrupt.
-
-`/rex-plan` and `/rex-iterate` do not launch children. Each command sends a fixed prompt to the parent model. The prompt tells that model to call `rex_agent`.
-
-While a child is running, the parent shows a widget. The widget has a header and one line per child. Set `status.enabled` to `false` to hide it. Recorded outcomes are appended to `~/.pi/agent/rex-agents/outcomes.jsonl` when `outcomeLedger` is `true`.
-
-Child Pi processes export `PI_PROGRAM_STATUS=1`, so Rex program status updates. When `rex.oscStatus` is `true`, each child also publishes an OSC 7501 record whose id is `rex-agents/<childId>`. Pi still owns the root record. Ordinary children unset `OSC7577_TOKEN`, so Rex does not restore those blocks after a restart. A worktree child keeps the token when `rex.resumeWorktrees` is `true`.
-
-## Requirements
-
-- Pi 1.7.0 or newer
-- Node.js 22.19.0 or newer
-- A running Rex server, with `rex` on `PATH`
-
-Start Pi inside Rex so `REX_BLOCK` is set. If Pi is not attached to a Rex block, set `rex.allowOutsideRex` to `true`. Launching a child still requires the Rex server.
-
-The launch script exports the parent process PATH into the child block, then runs `pi`. When the `pi` you want is not the first `pi` on that PATH, set `PI_BIN` to an absolute path.
-
-## Install from npm
-
-Install the package for later Pi sessions:
+1. Install the package.
 
 ```bash
 pi install npm:pi-rex-agents
 ```
 
-`pi list` includes `pi-rex-agents`. Start Pi inside Rex. Run `/rex-agent list`. The notification starts with `Available Rex subagent roles:`. It includes `planner`, `reviewer`, `scout`, and `worker` when no project file and no global file uses those names. The source for a bundled file is `bundled`.
-
-To install one published version, add `@0.1.0` after the package name. `pi install npm:pi-rex-agents@0.1.0` installs `0.1.0`.
-
-To write the package into the project file `.pi/settings.json`, add `--local`. Without `--local`, Pi writes `~/.pi/agent/settings.json`.
-
-To upgrade this npm install, run `pi update --extensions`.
-
-To remove the npm install, run `pi remove npm:pi-rex-agents`.
-
-To load the npm package for one Pi process, run `pi -e npm:pi-rex-agents`. That command does not edit `~/.pi/agent/settings.json`. The same `/rex-agent list` notification appears.
-
-## Install from this repository
-
-Run the commands below in this package directory.
-
-To load this package directory for one Pi process, run:
-
-```bash
-pi -e .
-```
-
-To install this package directory for later sessions, run:
-
-```bash
-pi install .
-```
-
-After `pi install .`, `pi list` includes the package directory. `pi remove .` removes that install. Add `--local` to write `.pi/settings.json` instead of `~/.pi/agent/settings.json`.
-
-`task:` categories can be empty. A launch that names an empty category uses the parent session's model. `qa` and `docs` are valid categories, and neither has a bundled role.
-
-## Write the config file
-
-The config file is `$PI_CODING_AGENT_DIR/rex-agents/config.json`. When `PI_CODING_AGENT_DIR` is unset, the path is `~/.pi/agent/rex-agents/config.json`.
-
-If that file is missing, the extension reads [`config.json.example`](config.json.example) and does not create the user file. The example has empty task lists.
-
-`/rex-init` applies its write to the current session. A hand edit is read before the next child launch.
-
-### Set task models with /rex-init
-
-Run this in the interactive Pi TUI.
-
-When `$PI_CODING_AGENT_DIR/herdr-agents/config.json` can be imported, `/rex-init` shows that import first. Pass `--draft` to skip the import and pick models yourself. Pass `--import-herdr` to import that file. If the file is missing, Pi says so and writes nothing.
-
-1. Run `/rex-init`.
-2. Read the preview. An import names both files. A category run asks you to pick one authenticated model for `coding`, `review`, `recon`, and `architecture`. `qa` and `docs` include **Skip**.
-3. Before the write, the preview lists `scout →`, `worker →`, `reviewer →`, and `planner →`. Each line says whether that model is in the authenticated catalog.
-4. Choose **Approve & Write rex-agents/config.json**.
-
-A chosen category stores that one model. Thinking follows the bundled role for `coding`, `review`, `recon`, and `architecture`. `qa` and `docs` use `low`.
-
-The notice repeats those four lines. An import notice starts with `Saved imported configuration to` and the config path. A category notice starts with `Saved task routing config to` and the config path.
-
-**Cancel (keep unchanged)** writes nothing and leaves the active tools unchanged. **Cancel** on a category prompt does the same. A prompt that sits for 60 seconds does the same.
-
-**Let the model draft** enables `rex_agent_write_models` for this session and writes nothing. The tool can rewrite `models.tasks` and `models.tasksThinking`. It asks for approval before it writes. A new session starts with the tool inactive.
-
-Extra words after `/rex-init` are ignored.
-
-If the registry has no models, Pi tells you to authenticate a provider or to edit the config file. Nothing is written. `rex_agent_write_models` stays inactive.
-
-### Import an existing herdr-agents config
-
-The herdr file is `$PI_CODING_AGENT_DIR/herdr-agents/config.json`. The default directory is `~/.pi/agent`.
-
-The import copies `models`. It also copies `panes.mode`, `panes.direction`, `panes.maxPerTab`, `persistent.maxAgents`, `supervision.hangWarningMinutes`, and `status.enabled` when those values are valid. Other herdr keys stay in the herdr file. The herdr file is not modified.
-
-Without an interactive UI, the command refuses with `Refusing config write without interactive UI approval.`
-
-### Edit config.json
-
-From the package root:
-
-```bash
-mkdir -p ~/.pi/agent/rex-agents
-cp config.json.example ~/.pi/agent/rex-agents/config.json
-```
-
-Replace each `<provider>/<model-id>` with an id from the `/rex-init` preview, or from Pi's model list. A task value is a JSON array of those strings. Order is the fallback order. Worktree launches keep the first entry only.
-
-```json
-{
-  "models": {
-    "default": "<provider>/<model-id>",
-    "agents": {
-      "scout": "<provider>/<model-id>"
-    },
-    "tasks": {
-      "coding": ["<provider>/<model-id>"],
-      "review": ["<provider>/<model-id>"],
-      "recon": ["<provider>/<model-id>"],
-      "qa": ["<provider>/<model-id>"],
-      "architecture": ["<provider>/<model-id>"],
-      "docs": ["<provider>/<model-id>"]
-    },
-    "tasksThinking": {
-      "coding": "medium",
-      "review": "high",
-      "recon": "low",
-      "qa": "low",
-      "architecture": "high",
-      "docs": "low"
-    }
-  }
-}
-```
-
-When a launch sets `model`, that value wins. `task:<category>` uses `models.tasks.<category>`. Any other model string is a model id. When the registry returns models, ids missing from that list are dropped. If none remain, the launch fails. A comma-separated list is a fallback list. A worktree launch rejects that list. When `model` is omitted, the launch checks the role's `model` field, then `models.agents.<role>`, then the role's `task` category, then the parent session's model. A `task:` value in the role file or in `models.agents` reads `models.tasks` too. An empty category uses the parent model. `models.default` is not part of this order.
-
-Thinking uses the launch argument when you pass one. Otherwise it uses `models.tasksThinking` for the category selected above, then the role's `thinking`, then the parent's thinking level. A model entry with `reasoning` set to `false` forces `off`, unless the launch passed `thinking` itself.
-
-Malformed JSON throws `Malformed JSON in` plus the path. A value of the wrong type throws `Invalid config in` plus the path. An unknown top-level key is ignored.
-
-### Trust a retained worktree session
-
-Ordinary children unset `OSC7577_TOKEN`. Rex will not resume them. A worktree child keeps the token when `rex.resumeWorktrees` is `true`. The default is `true`. Rex resumes that Pi process only after you trust the command.
-
-1. Run `/rex-init --resume-rules`.
-2. Copy the Lua from the notification.
-3. Paste it into `~/.config/rex/init.lua`.
-
-The command does not edit `init.lua`. The snippet trusts `pi --session` with a UUID and no other arguments. The directory is the real path of the worktrees directory.
-
-## Use the parent session
-
-You drive the parent with slash commands, or by asking the parent model to call `rex_agent`. The parent model calls the tools. The shell has no `rex_agent` command.
-
-A child may start another child until `spawning.maxDepth`. The default is 3. Past that depth, the launch throws `Maximum subagent nesting depth`. `scout`, `worker`, and `reviewer` set `spawning: false`, so they cannot start children. `planner` does not, so it can.
-
-### Start a bundled role
-
-List the roles the current directory can see:
+2. Start Pi inside Rex.
+3. Ask scout to read one place in the repo.
 
 ```text
-/rex-agent list
+/rex-agent scout Where is the config loaded?
 ```
 
-Start `scout`:
+The parent receives a completed result. <!-- behavior: literal pi is the stub that was only on the parent PATH -->
 
 ```text
-/rex-agent scout Map where rex-agents config is loaded, and quote the function names.
+✓ scout (scout) · <model> [<thinking>] · <duration>
+<one line of the summary>
+Ctrl+O to expand · id=<id>
 ```
 
-The notification looks like `Started Rex subagent "scout" (<id>) using <model> [<thinking>] in block <blockId>.` An **Agents** window gains a block labeled `scout`. When the scout finishes, the parent receives `rex_agent_result`. `scout` sets `task` to `recon` and `auto-exit` to `true`. That maps to `mode` `task`, so the child exits. With `behavior.closeOnDone` left at `true`, the child session then shuts down.
+## Concepts
 
-`/rex-agent` with no task notifies `Usage: /rex-agent <role> <task>  (or /rex-agent list)`. An unknown role notifies `Role "<name>" not found`.
+### Role
 
-`worker` sets `task` to `coding`. `reviewer` sets `task` to `review`. Both exit. `planner` sets `task` to `architecture`, `auto-exit` to `false`, and `session-mode` to `lineage-only`. That maps to `mode` `interactive`. Its block stays open. The new session file records the parent session path. It does not copy the parent transcript. When you accept the plan, run `/rex-done` in that block or ask the planner to call `rex_agent_done`.
+A role is a Markdown file that names the child and chooses its task category.
 
-To require a check on a worker, ask the parent to pass `accept`. The command runs in the child directory:
+The bundled roles are scout, worker, reviewer, and planner. Their categories are recon, coding, review, and architecture.
 
-```json
-{
-  "name": "tests",
-  "agent": "worker",
-  "model": "task:coding",
-  "task": "Fix the failing unit test in test/unit/config-routing.test.ts.",
-  "accept": { "run": "npm test" }
-}
-```
+A project file replaces a bundled role of the same name. A global file replaces a bundled role when the project has no file of that name.
 
-### Run /rex-plan
+`scout` reads the tree. `reviewer` reads a diff. `worker` edits. `planner` stays open until you finish the planner.
 
-`/rex-plan` asks for a scout and does not pass `model`. Scout's category is `recon`, so the scout uses `models.tasks.recon` when that list exists. An empty list uses the parent model.
+### Task, interactive, and specialist
 
-```text
-/rex-plan Add a tested timeout to the config loader.
-```
+`task` is the default. The child exits and the parent receives the result.
 
-The parent model receives a prompt with four phases. Scout maps the code. The planner aligns with you in its Rex block. Workers implement the plan. A reviewer reads the diff. For parallel edits, the prompt tells the parent to give each worker a distinct `worktree.branch` and an `accept.run` command. The extension does not schedule those calls. If the parent model skips a phase, that phase does not run.
+`interactive` stays open. Finish it with `/rex-done`. The result returns to the parent.
 
-### Run /rex-iterate
+`specialist` stays open across tasks.
 
-```text
-/rex-iterate Fix the typo in the usage heading.
-```
+If you set `persistent` or `interactive` and you do not set `mode`, the launch still runs and the result includes one deprecation line.
 
-The parent model is told to call `rex_agent` with `name` `iterate`, `fork` `true`, and `mode` `interactive`. `fork` copies the parent transcript into the child session. The mode hint and the accept hint are a second user message in that session. `interactive` suppresses the parent's stall notice and the hang notice. The child stays open until `/rex-done`. The result returns to the parent. After 5 minutes idle, the parent receives one reminder. The next reminder waits until the child is active again and then idle for another 5 minutes.
+### Worktree
 
-### Open a Git worktree
+A worktree child gets its own Git checkout and a new Rex session.
 
-Run this from a Git checkout. The branch name must be new.
+Create the worktree from a Git checkout. Removing a dirty worktree keeps the checkout unless the removal preserves a WIP commit.
 
-```text
-/rex-worktree feat/readme-zh Translate the usage section.
-```
+## Common tasks
 
-The notification looks like `Opened worktree "feat/readme-zh" at <path> in Rex session <sessionId>.` Rex creates a session for that worktree. The child is forked and `mode` is `interactive`. The process arguments are `pi --session` and the session id. If you omit the task, the child is told to continue the current task, run tests, commit locally, and not push or merge.
+### See running children
 
-```text
-/rex-worktree list
-```
+Run `/rex-agents`.
 
-Each line has the branch, status, clean or dirty state, commits ahead, Rex session id, and path.
+The list includes the running child's name. <!-- behavior: /rex-agents text includes a running child's name -->
 
-Remove the worktree from the parent, after review. Do this from a session whose directory contains the checkout that owns the worktree. Stop or cancel a child that is still using it first.
+### Finish an interactive child
 
-```text
-/rex-worktree remove feat/readme-zh
-```
+The widget shows `Finish with /rex-done. The result returns to the parent.` only for an interactive child. <!-- behavior: shows the finish line only for an interactive child -->
 
-A dirty tree, untracked files, or merge conflicts refuse the removal. `--preserve` creates a WIP commit, then removes the worktree.
+Run `/rex-done` in that child.
 
-```text
-/rex-worktree remove feat/readme-zh --preserve
-```
+`/rex-done` records the same completion as `rex_agent_done`, including the summary you pass. <!-- behavior: writes the same completion sidecar as rex_agent_done -->
 
-The same actions exist as `rex_worktree_list` and `rex_worktree_remove`. `preserve` on the tool is a boolean.
+If the accept check fails, `/rex-done` refuses to finish. <!-- behavior: refuses completion when the accept check fails -->
 
-### Add a role
+An interactive child sends one reminder after 5 minutes idle, and the next one waits until that child is active again. <!-- behavior: reminds once per idle stretch and waits for the child to be active again -->
 
-Put one Markdown file in either directory. The first matching `name` wins.
+### Choose models
 
-1. `<project>/.pi/agents/<name>.md`, source `project`
-2. `$PI_CODING_AGENT_DIR/agents/<name>.md`, source `global`
-3. `agents/<name>.md` in this package, source `bundled`
+Run `/rex-init`.
 
-`/rex-agent` and `rex_agent_list` read these directories on each call. You do not need to restart Pi after adding a role file.
+When a herdr config can be imported, `/rex-init` asks to import it before it drafts categories. <!-- behavior: asks to import a herdr file before drafting categories -->
 
-```markdown
----
-name: docs
-description: Edits documentation and does not change code.
-thinking: low
-tools: read, grep, find, ls, edit, write
-spawning: false
-auto-exit: true
----
+Cancel leaves the config file and the active tool list unchanged. <!-- behavior: cancel leaves the config file and the active tool list unchanged -->
 
-Edit only the files named in the task.
-```
+After you approve a write, the notice names the scout model and the worker model. <!-- behavior: reports scout and worker models after a write -->
 
-Set `cli` when the child should not be Pi. `{model}`, `{cwd}`, and `{task}` are replaced in `command`. `{task}` becomes a quoted `cat` of the prompt file. The program must be on `PATH` in the Rex block.
+Pass `--draft` to skip the herdr import. <!-- behavior: skips the herdr import when --draft is set -->
 
-```markdown
----
-name: external-review
-description: Reviews a diff with another CLI.
-cli: my-agent
-command: my-agent --model {model} --cwd {cwd} {task}
----
+Choose **Let the model draft**.
 
-Report defects with file paths.
-```
+That choice enables `rex_agent_write_models` and writes nothing. <!-- behavior: enables rex_agent_write_models only when the user lets the model draft -->
 
-`task` is `coding`, `review`, `recon`, `qa`, `architecture`, or `docs`. `thinking` is `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. `session-mode` is `standalone`, `lineage-only`, or `fork`. A launch can override that with `fork` `true` or `false`. `system-prompt-mode` is `append` or `replace`. `deny-tools` is a comma-separated list removed from the child. `disable-model-invocation: true` hides the role from `/rex-agent list` and from `rex_agent_list`. A role's `auto-exit` and `interactive` still map to `mode`. `auto-exit` `true` maps to `task`. `auto-exit` `false` or `interactive` `true` maps to `interactive`. A launch `mode` wins.
+### Check the setup
 
-`resumeSessionId` on `rex_agent` is passed to `claude --resume` when the role's `cli` is `claude`.
+Run `/rex-doctor`.
 
-### Send the next task to a specialist
+The report names a broken config field and prints the last five ledger lines. <!-- behavior: names the broken field from /rex-doctor and prints the last five ledger lines -->
 
-Ask the parent to start a child with `mode` set to `specialist`. `notify` allows `rex_agent_notify` inside that child. Notices arrive in the parent as `rex_agent_status`. The parent skips a notice that arrives sooner than `persistent.noticeMinIntervalMs` (the default is 5000) or after `persistent.maxNotices` notices (the default is 50). `persistent` set to `true` still maps to `specialist` and adds one deprecation line to the launch result.
+A launch outside Rex fails, and the error ends with `/rex-doctor`. <!-- behavior: a failed launch ends with /rex-doctor -->
 
-```json
-{
-  "name": "docs",
-  "agent": "worker",
-  "mode": "specialist",
-  "notify": true,
-  "task": "Keep the README usage section accurate."
-}
-```
+### Plan a change
 
-Wait until the specialist is idle. A second `rex_agent_send` while it is working returns `rejected-busy`.
+Run `/rex-plan` and state the goal.
 
-```json
-{
-  "name": "docs",
-  "message": "Add the worktree removal errors to the README."
-}
-```
+Scout, the plan launch, and `rex_agent` select the same recon model. <!-- behavior: selects one recon model for scout, the plan launch, and rex_agent -->
 
-`rex_agent_stop` with that `name` or `id` waits until the process has exited, then releases the slot. `rex_agent_cancel` on a specialist throws and tells you to use `rex_agent_stop`.
+## Reference
 
-### Interrupt, cancel, or resume
+### Configuration
 
-Pass `id`, or pass `name` when only one running child uses that name. If both are set, `id` is used. If neither is set, the error is `Specify either id or name to select a running subagent.`
+The config file is `rex-agents/config.json` inside the Pi agent directory. `PI_CODING_AGENT_DIR` selects that directory.
 
-`rex_agent_interrupt` sends Escape and leaves the block open. A non-Pi child returns an error that names its `cli`.
+A missing file is not created. When your file is missing and the package example exists, the extension reads the example. A malformed file loads the defaults, and the error names the file. An unknown key produces a warning at startup. A later write leaves unknown keys in the file.
 
-`rex_agent_cancel` stops an ordinary child and blocks fallback models. One cancelled `rex_agent_result` follows. A worktree cancel sends Escape and Ctrl-C and keeps the Rex session. Any other cancel closes the block. If the process is still alive after 5 seconds, the status is `unconfirmed`. Call `rex_agent_cancel` again.
+The extension rereads the file before the next child launch. A file that no longer parses keeps the last good config.
 
-`rex_agent_resume` opens a previous Pi child `.jsonl` in a new block and restores the tool policy saved beside that file. Pass `sessionPath`. Optional `message` is the follow-up prompt. `autoExit` defaults to `true`. `name` defaults to `Resume`. A managed worktree session is refused. Continue that work in the Rex session that already has the worktree.
+The first file `/rex-init` writes contains only `models`. Resolution skips `models.default`. An empty category uses the parent model. `task:recon` selects the recon list.
 
-`rex_agent_ping` is a child tool. An ordinary child exits after the ping, and the parent can resume it with `rex_agent_resume`. A specialist stays open and waits for `rex_agent_send`.
+With `panes.mode` set to `grouped`, children share an Agents window until `panes.maxPerTab` blocks, and the next child opens another Agents window.
 
-A non-interactive child that looks stalled sends `rex_agent_status`. The same channel sends one hang notice after `supervision.hangWarningMinutes` (the default is 15). Interactive children, including `/rex-iterate` and `/rex-worktree`, do not send those notices. An interactive child that stays idle for 5 minutes sends one reminder on that channel. The next reminder waits until the child is active again and then idle for another 5 minutes.
+### Defaults
 
-## Configuration keys
+<!-- config-reference -->
+- `status.enabled` is `true`.
+- `rex.allowOutsideRex` is `false`.
+- `rex.oscStatus` is `true`.
+- `rex.resumeWorktrees` is `true`.
+- `rex.useEventStream` is `true`.
+- `panes.mode` is `grouped`.
+- `panes.direction` is `right`.
+- `panes.maxPerTab` is `4`.
+- `behavior.closeOnDone` is `true`.
+- `behavior.separateChildSessions` is `false`.
+- `models.agents` is `{}`.
+- `models.tasks` is `{}`.
+- `models.tasksThinking` is `{}`.
+- `persistent.maxAgents` is `3`.
+- `persistent.maxNotices` is `50`.
+- `persistent.noticeMinIntervalMs` is `5000`.
+- `spawning.maxDepth` is `3`.
+- `supervision.pollIntervalMs` is `1500`.
+- `supervision.hangWarningMinutes` is `15`.
+- `guidelines.launchRoster` is `true`.
+- `outcomeLedger` is `true`.
+<!-- config-reference -->
 
-Defaults match `defaultRexAgentsConfig` and [`config.json.example`](config.json.example).
+### PI_BIN and PATH
 
-- `status.enabled` defaults to `true`. The child widget is shown only while this is `true` and a child is running.
-- `rex.allowOutsideRex` defaults to `false`. `true` allows a parent that has no `REX_BLOCK`.
-- `rex.oscStatus` defaults to `true`. `false` stops the child OSC 7501 records.
-- `rex.resumeWorktrees` defaults to `true`. `false` makes worktree children unset `OSC7577_TOKEN` too.
-- `rex.useEventStream` defaults to `true`. `false` leaves completion watching on the poll interval only.
-- `panes.mode` is `grouped`, `tab`, or `split`. The default is `grouped`. `tab` opens a new Rex window per child. `split` splits from the parent block. A worktree always opens a new Rex session.
-- `panes.direction` is `right` or `down`. The default is `right`.
-- `panes.maxPerTab` defaults to `4`. The minimum is 1. It caps blocks in one **Agents** window.
-- `behavior.closeOnDone` defaults to `true`. A launch can override it with `closeOnDone`. The child can override it again with `close` on `rex_agent_done`.
-- `behavior.separateChildSessions` defaults to `false`. `true` puts child `.jsonl` files in a `rex-agents` directory under the parent session directory.
-- `models.default` is optional. Launch resolution does not read it. The parent session model is the last fallback.
-- `models.agents` maps a role name to one `provider/model-id`.
-- `models.tasks` maps each category to an array of model ids.
-- `models.tasksThinking` maps each category to a thinking level.
-- `persistent.maxAgents` defaults to `3`. The minimum is 1.
-- `persistent.maxNotices` defaults to `50`. The minimum is 0.
-- `persistent.noticeMinIntervalMs` defaults to `5000`. The minimum is 0.
-- `spawning.maxDepth` defaults to `3`. The minimum is 1.
-- `supervision.pollIntervalMs` defaults to `1500`. The minimum is 200. The parent inspects Rex blocks on this interval.
-- `supervision.hangWarningMinutes` defaults to `15`. The minimum is 1.
-- `guidelines.launchRoster` defaults to `true`. The `rex_agent` guideline then tells the model to print a Markdown table with columns name, role, model, and worktree before a coordinated group of launches.
-- `outcomeLedger` defaults to `true`. `false` stops appends to `outcomes.jsonl`.
+The launch script exports the parent PATH. It then runs the command.
 
-## Run the tests
+A non-worktree child runs `PI_BIN` when you set it. Otherwise the child runs `pi`. A worktree child runs `pi --session` and the session id.
 
-```bash
-npm run typecheck
-npm test
-npm run test:integration
-```
+When `pi` is not on PATH, `/rex-doctor` ends with `export PI_BIN="$(command -v pi)"`. When `PI_BIN` names a missing file, `/rex-doctor` ends with `unset PI_BIN`.
 
-`npm test` runs `test/unit`. `npm run test:integration` runs `test/integration` with test concurrency 1. `npm run check` is the typecheck plus the unit tests.
+### Resume rule
+
+Run `/rex-init --resume-rules`.
+
+Paste the Lua into `~/.config/rex/init.lua`.
+
+The command prints the rule. It does not write the config file, and it does not enable the write tool.
+
+The rule trusts `pi --session` and a UUID, with no flags. The directory is the worktrees directory.
+
+A copied worktree resume command is `pi --session` and the session UUID.
+
+### Herdr import
+
+The herdr file is `herdr-agents/config.json` in the Pi agent directory.
+
+The import copies `models`. It also copies valid `panes`, `persistent.maxAgents`, `supervision.hangWarningMinutes`, and `status.enabled`. The herdr file is not modified.
+
+### External CLIs
+
+A role can set `cli` to `claude`, `codex`, `opencode`, or `grok`. Any other name runs the role's `command` template. The default template is `{cli} --model {model} {task}`.
+
+The program runs on the PATH the launch script exports.
+
+### Running children
+
+The `/rex-agents` panel can focus a block, interrupt the turn, stop the run, or copy the resume command.
+
+The `/rex-plan` prompt asks for scout, then a planner, then workers, then a reviewer.
+
+### OSC, tokens, and the outcome ledger
+
+A child unsets `OSC7577_TOKEN` unless it is a worktree child and `rex.resumeWorktrees` is true.
+
+Child status records use an id under `rex-agents/`. The tracker does not write Pi's root record.
+
+`outcomeLedger` appends one JSON object per line to `outcomes.jsonl` in the rex-agents directory. `/rex-doctor` prints the last five lines when the file exists. The default is on. The first config write does not store this key.
