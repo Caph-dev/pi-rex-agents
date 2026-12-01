@@ -478,6 +478,14 @@ export class RexClient {
     );
   }
 
+  async focusBlock(
+    sessionId: string,
+    blockId: string,
+    options?: RexExecOptions,
+  ): Promise<void> {
+    await this.apiCall(sessionId, "session.focus_block", { block_id: blockId }, options);
+  }
+
   async closeBlock(
     sessionId: string | undefined,
     blockId: string,

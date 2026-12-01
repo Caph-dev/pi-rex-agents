@@ -16,6 +16,7 @@ import {
 } from "./catalog.ts";
 import {
   readActivitySnapshot,
+  resolvePaneKeepOpen,
   waitForCompletion,
   type CompletionResult,
 } from "./completion.ts";
@@ -24,7 +25,7 @@ import {
   type RexAgentsConfig,
   type ThinkingLevel,
 } from "./config.ts";
-import { encodeHostValue, sanitizeReportBody, shellQuote, slugifyName } from "./host-text.ts";
+import { NEXT_STEP_DOCTOR, appendNextStep, encodeHostValue, sanitizeReportBody, shellQuote, slugifyName } from "./host-text.ts";
 import {
   INITIAL_IDLE_REMINDER,
   interactiveIdleReminder,
@@ -670,7 +671,7 @@ export async function launchSubagent(
   const built = driver.buildCommand(launchCtx);
   const sessionFile = built.sessionFile ?? subagentSessionFile;
   if (!sessionFile) {
-    throw new Error("Pi worktree launch did not create a session file.");
+    throw new Error(appendNextStep("Pi worktree launch did not create a session file.", NEXT_STEP_DOCTOR));
   }
   if (built.piToolPolicy) {
     writeLaunchPolicy(sessionFile, built.piToolPolicy);
@@ -784,7 +785,7 @@ export async function launchSubagent(
   };
 }
 
-async function monitorOrdinaryRun(
+export async function monitorOrdinaryRun(
   deps: RunnerDependencies,
   running: RunningSubagent,
   agentDefs: AgentDefinition | null,
@@ -897,12 +898,12 @@ async function monitorOrdinaryRun(
       };
     }
 
-    const keepOpen =
-      completion.keepOpen !== undefined
-        ? completion.keepOpen
-        : running.worktree
-          ? true
-          : !running.closeOnDone;
+    const keepOpen = resolvePaneKeepOpen({
+      failed: isError,
+      requestedKeepOpen: completion.keepOpen,
+      closeOnDone: running.closeOnDone,
+      worktree: Boolean(running.worktree),
+    });
 
     if (!keepOpen && !running.worktree) {
       await deps.surface.closeBlock(running.rexSessionId, running.blockId).catch(() => {});
@@ -1301,7 +1302,7 @@ function syncChildOscStatus(tracker: RexOscStatusTracker | undefined, running: R
       title: running.name,
       msg: proj.detail || "Waiting on user",
     });
-  } else if (proj.label === "waiting" || proj.label === "interrupted") {
+  } else if (proj.label === "waiting for you" || proj.label === "interrupted") {
     tracker.reportChild(running.id, {
       state: "idle",
       title: running.name,
@@ -1367,6 +1368,58 @@ function maybeNotifyStallAndHang(
       { id: running.id, name: running.name, status: "hang-advisory" },
     );
   }
+}
+
+export type AgentStopScope = "turn" | "run";
+
+export interface AgentStopResult {
+  id: string;
+  name: string;
+  scope: AgentStopScope;
+  status: "interrupted" | "stopped" | "unconfirmed" | "already-terminal" | "stalled";
+  error?: string;
+}
+
+export async function stopSubagent(
+  deps: RunnerDependencies,
+  target: { id?: string; name?: string; scope: AgentStopScope },
+): Promise<AgentStopResult> {
+  if (target.scope === "turn") {
+    const res = await interruptSubagent(deps, target);
+    return { scope: "turn", id: res.id, name: res.name, status: "interrupted" };
+  }
+
+  const resolved = resolveRunTarget(deps.runtime, target);
+  if (!resolved.ok) {
+    return {
+      scope: "run",
+      id: target.id ?? "",
+      name: target.name ?? "",
+      status: "already-terminal",
+      error: resolved.error,
+    };
+  }
+  if (resolved.run.persistent) {
+    const res = await stopPersistentSpecialist(deps, target);
+    return {
+      scope: "run",
+      id: res.id,
+      name: res.name,
+      status: res.status === "stopped" ? "stopped" : "stalled",
+    };
+  }
+
+  const res = await cancelSubagent(deps, target);
+  if (res.status === "confirmed") {
+    return { scope: "run", id: res.id, name: res.name, status: "stopped" };
+  }
+  return {
+    scope: "run",
+    id: res.id,
+    name: res.name,
+    status: res.status,
+    ...(res.error ? { error: res.error } : {}),
+  };
 }
 
 export async function interruptSubagent(

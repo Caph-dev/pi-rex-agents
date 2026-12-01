@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { BlockInspection, RexEventWatcher } from "../rex/inspect.ts";
+import { NEXT_STEP_PI_BIN, appendNextStep } from "./host-text.ts";
 import type { ActivitySnapshot } from "./lifecycle.ts";
 
 export const TERMINAL_SENTINEL_RE = /__REX_AGENT_DONE_(\d+)__/;
@@ -20,6 +21,18 @@ export interface CompletionResult {
   pingMessage?: string;
   summary?: string;
   keepOpen?: boolean;
+}
+
+export function resolvePaneKeepOpen(input: {
+  failed: boolean;
+  requestedKeepOpen: boolean | undefined;
+  closeOnDone: boolean;
+  worktree: boolean;
+}): boolean {
+  if (input.failed) return true;
+  if (input.requestedKeepOpen !== undefined) return input.requestedKeepOpen;
+  if (input.worktree) return true;
+  return !input.closeOnDone;
 }
 
 export function getExitSidecarPath(sessionFile: string): string {
@@ -100,12 +113,42 @@ export function consumeExitSidecar(sessionFile: string | undefined): CompletionR
 export function readActivitySnapshot(activityFile: string | undefined): ActivitySnapshot | null {
   if (!activityFile || !existsSync(activityFile)) return null;
   try {
-    const parsed = JSON.parse(readFileSync(activityFile, "utf8")) as Partial<ActivitySnapshot>;
+    const parsed = JSON.parse(readFileSync(activityFile, "utf8")) as {
+      ts?: unknown;
+      runningChildId?: unknown;
+      state?: unknown;
+      toolName?: unknown;
+      turnCount?: unknown;
+    };
     if (typeof parsed.ts !== "number" || typeof parsed.state !== "string") return null;
-    return parsed as ActivitySnapshot;
+    const state = normalizeActivityState(parsed.state, parsed.toolName);
+    if (!state) return null;
+    return {
+      ts: parsed.ts,
+      state,
+      ...(typeof parsed.runningChildId === "string" ? { runningChildId: parsed.runningChildId } : {}),
+      ...(typeof parsed.toolName === "string" ? { toolName: parsed.toolName } : {}),
+      ...(typeof parsed.turnCount === "number" ? { turnCount: parsed.turnCount } : {}),
+    };
   } catch {
     return null;
   }
+}
+
+function normalizeActivityState(state: string, toolName: unknown): ActivitySnapshot["state"] | null {
+  if (state === "waiting") return toolName === "grandchildren" ? "waiting-child" : "waiting-user";
+  if (
+    state === "starting" ||
+    state === "active" ||
+    state === "waiting-user" ||
+    state === "waiting-child" ||
+    state === "interrupted" ||
+    state === "done" ||
+    state === "error"
+  ) {
+    return state;
+  }
+  return null;
 }
 
 export function writeActivitySnapshotAtomic(activityFile: string, snapshot: ActivitySnapshot): void {
@@ -113,6 +156,11 @@ export function writeActivitySnapshotAtomic(activityFile: string, snapshot: Acti
   const tmp = `${activityFile}.tmp-${process.pid}`;
   writeFileSync(tmp, JSON.stringify(snapshot), { mode: 0o600 });
   renameSync(tmp, activityFile);
+}
+
+function missingPiStep(message: string, code: number): string {
+  if (code !== 127) return message;
+  return appendNextStep(message, NEXT_STEP_PI_BIN);
 }
 
 export function extractTerminalExitCode(screen: string): number | null {
@@ -151,7 +199,7 @@ function checkCompletionArtifacts(options: WaitForCompletionOptions): Completion
       return {
         reason: "error",
         exitCode: code,
-        errorMessage: `Subagent process exited with code ${code}.`,
+        errorMessage: missingPiStep(`Subagent process exited with code ${code}.`, code),
       };
     }
     return { reason: "sentinel", exitCode: 0 };
@@ -213,7 +261,7 @@ async function waitDisappearanceGrace(
         if (code !== null) {
           return code === 0
             ? { reason: "sentinel", exitCode: 0 }
-            : { reason: "error", exitCode: code, errorMessage: `Subagent exited with code ${code}.` };
+            : { reason: "error", exitCode: code, errorMessage: missingPiStep(`Subagent exited with code ${code}.`, code) };
         }
       } catch {
         // ignore read error after disappearance
@@ -259,7 +307,7 @@ export async function waitForCompletion(
             if (sidecar && sidecar.reason !== "sentinel") return sidecar;
             return code === 0
               ? { reason: "sentinel", exitCode: 0 }
-              : { reason: "error", exitCode: code, errorMessage: `Subagent exited with code ${code}.` };
+              : { reason: "error", exitCode: code, errorMessage: missingPiStep(`Subagent exited with code ${code}.`, code) };
           }
         } catch {
           // terminal read may fail once block closes
@@ -283,7 +331,10 @@ export async function waitForCompletion(
             return {
               reason: "error",
               exitCode: inspection.exitCode,
-              errorMessage: `Subagent process exited with code ${inspection.exitCode} before completion evidence was recorded.`,
+              errorMessage: missingPiStep(
+                `Subagent process exited with code ${inspection.exitCode} before completion evidence was recorded.`,
+                inspection.exitCode,
+              ),
             };
           }
           return {

@@ -12,6 +12,26 @@ function escapeChar(char: string): string {
   return `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`;
 }
 
+export const NEXT_STEP_PI_BIN = 'export PI_BIN="$(command -v pi)"';
+export const NEXT_STEP_UNSET_PI_BIN = "unset PI_BIN";
+export const NEXT_STEP_DOCTOR = "/rex-doctor";
+
+export function appendNextStep(message: string, step: string): string {
+  const body = message.replace(/\s+$/, "");
+  const last = body.split("\n").at(-1) ?? "";
+  if (isNextStepLine(last)) return body;
+  return `${body}\n${step}`;
+}
+
+function isNextStepLine(line: string): boolean {
+  return (
+    line.startsWith("cd ") ||
+    line.startsWith("export PI_BIN=") ||
+    line === NEXT_STEP_UNSET_PI_BIN ||
+    line === NEXT_STEP_DOCTOR
+  );
+}
+
 export function shellQuote(value: string): string {
   if (value.length === 0) return "''";
   if (SHELL_SAFE_WORD.test(value)) return value;

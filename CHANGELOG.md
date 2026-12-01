@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+A failed child stays open when `closeOnDone` is true. A successful child still follows `closeOnDone`.
+
+`rex_agent_stop` takes `scope`. `turn` interrupts the current turn. `run` stops the child. A specialist shuts down through its inbox. Any other run is cancelled.
+
+`rex_agent_interrupt`, `rex_agent_cancel`, and `rex_agent_stop` without `scope` still work. Each result adds one deprecation line. Pass `scope` on `rex_agent_stop` instead.
+
+`/rex-agents` lists running children. From that list you can focus the block, interrupt the turn, stop the run, or copy the resume command.
+
+The widget uses `waiting for you` and `waiting on child`.
+
+A missing Git repository, a worktree remove started outside the checkout, a missing `pi`, and a failed launch each end with one command you can run.
+
 ## 0.2.0
 
 ### Move a launch to mode

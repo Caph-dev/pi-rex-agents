@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { PaneConfig } from "../core/config.ts";
-import { shellQuote } from "../core/host-text.ts";
+import { NEXT_STEP_DOCTOR, appendNextStep, shellQuote } from "../core/host-text.ts";
 import { RexCliError, RexClient, type RexSessionView } from "./cli.ts";
 import { inspectRexBlock, type BlockInspection } from "./inspect.ts";
 
@@ -168,6 +168,18 @@ export class RexSurfaceProvider {
   }
 
   async launchSurface(
+    options: SurfaceLaunchOptions,
+    paneConfig: PaneConfig,
+  ): Promise<LaunchedSurface> {
+    try {
+      return await this.openSurface(options, paneConfig);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(appendNextStep(message, NEXT_STEP_DOCTOR), { cause: error });
+    }
+  }
+
+  private async openSurface(
     options: SurfaceLaunchOptions,
     paneConfig: PaneConfig,
   ): Promise<LaunchedSurface> {
@@ -405,6 +417,10 @@ export class RexSurfaceProvider {
 
   sendEscape(sessionId: string | undefined, blockId: string): Promise<void> {
     return this.client.sendKey(sessionId, blockId, "escape", { timeoutMs: 5_000 });
+  }
+
+  focusBlock(sessionId: string, blockId: string): Promise<void> {
+    return this.client.focusBlock(sessionId, blockId, { timeoutMs: 5_000 });
   }
 
   async closeBlock(sessionId: string | undefined, blockId: string): Promise<void> {

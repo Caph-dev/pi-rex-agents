@@ -1,6 +1,7 @@
 import { accessSync, constants, existsSync, readFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { TASK_CATEGORIES, getOutcomeLedgerPath, type TaskCategory } from "../core/config.ts";
+import { NEXT_STEP_PI_BIN, NEXT_STEP_UNSET_PI_BIN, appendNextStep } from "../core/host-text.ts";
 import { formatRexResumeTrustLua, getRexWorktreesDir } from "../rex/osc-resume.ts";
 
 export interface DoctorCheck {
@@ -14,11 +15,11 @@ export function inspectParentPi(env: NodeJS.ProcessEnv = process.env): DoctorChe
   if (env.PI_BIN?.trim()) {
     return resolved
       ? { ok: true, text: `PI_BIN resolves at ${resolved}.` }
-      : { ok: false, text: `PI_BIN ${requested} was not found.` };
+      : { ok: false, text: appendNextStep(`PI_BIN ${requested} was not found.`, NEXT_STEP_UNSET_PI_BIN) };
   }
   return resolved
     ? { ok: true, text: `pi resolves at ${resolved}.` }
-    : { ok: false, text: "pi was not found on PATH." };
+    : { ok: false, text: appendNextStep("pi was not found on PATH.", NEXT_STEP_PI_BIN) };
 }
 
 export function inspectCategoryModels(options: {

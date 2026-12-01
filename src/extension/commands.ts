@@ -1,4 +1,5 @@
-import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { readFileSync } from "node:fs";
+import { copyToClipboard, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { discoverVisibleAgents, loadAgentDefinition } from "../core/catalog.ts";
 import {
   getRexAgentsConfigPath,
@@ -11,8 +12,10 @@ import {
   type TaskCategory,
   type ThinkingLevel,
 } from "../core/config.ts";
+import { NEXT_STEP_DOCTOR, appendNextStep, shellQuote } from "../core/host-text.ts";
+import { projectLifecycle } from "../core/lifecycle.ts";
 import { isThinkingLevel, resolveRuntimePlans } from "../core/routing.ts";
-import { launchSubagent, type RunnerDependencies } from "../core/runner.ts";
+import { launchSubagent, stopSubagent, type RunnerDependencies, type RunningSubagent } from "../core/runner.ts";
 import { inspectWorktree, readWorktreeRegistry, removeManagedWorktree } from "../core/worktree.ts";
 import { formatRexResumeTrustLua } from "../rex/osc-resume.ts";
 import {
@@ -319,6 +322,95 @@ async function runRexInit(host: InitHost, args: string): Promise<void> {
   await chooseTaskModels(host);
 }
 
+const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const FOCUS_ACTION = "Focus";
+const INTERRUPT_ACTION = "Interrupt turn";
+const STOP_ACTION = "Stop run";
+const COPY_ACTION = "Copy resume command";
+
+export function formatRunningAgents(runs: readonly RunningSubagent[]): string {
+  if (runs.length === 0) return "No running Rex agents.";
+  return runs
+    .map((run) => {
+      const label = projectLifecycle(run.lifecycle).label;
+      return `${run.name} (${run.id}) ${label} block=${run.blockId}`;
+    })
+    .join("\n");
+}
+
+export function childResumeCommand(
+  run: { sessionFile: string; worktree?: unknown },
+  childEntryPath: string,
+): string {
+  if (run.worktree) {
+    const id = readPiSessionId(run.sessionFile);
+    const session = id && SESSION_UUID.test(id) ? id : run.sessionFile;
+    return `pi --session ${shellQuote(session)}`;
+  }
+  return `pi --session ${shellQuote(run.sessionFile)} -e ${shellQuote(childEntryPath)}`;
+}
+
+function readPiSessionId(sessionFile: string): string | undefined {
+  try {
+    const first = readFileSync(sessionFile, "utf8")
+      .split(/\r?\n/)
+      .find((line) => line.length > 0);
+    if (!first) return undefined;
+    const parsed = JSON.parse(first) as { id?: unknown };
+    return typeof parsed.id === "string" ? parsed.id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function agentChoice(run: RunningSubagent): string {
+  return `${run.id} ${run.name}`;
+}
+
+async function runAgentAction(
+  deps: RunnerDependencies,
+  ctx: ExtensionCommandContext,
+  run: RunningSubagent,
+  action: string,
+): Promise<void> {
+  if (action === FOCUS_ACTION) {
+    try {
+      await deps.surface.focusBlock(run.rexSessionId, run.blockId);
+      ctx.ui.notify(`Focused "${run.name}".`, "info");
+    } catch (error) {
+      ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+    }
+    return;
+  }
+  if (action === INTERRUPT_ACTION) {
+    try {
+      const res = await stopSubagent(deps, { id: run.id, scope: "turn" });
+      ctx.ui.notify(`Interrupted the turn for "${res.name}".`, "info");
+    } catch (error) {
+      ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+    }
+    return;
+  }
+  if (action === STOP_ACTION) {
+    const res = await stopSubagent(deps, { id: run.id, scope: "run" });
+    const detail = res.error ? ` ${res.error}` : "";
+    ctx.ui.notify(
+      res.status === "stopped" ? `Stopped "${res.name}".` : `Stop ${res.status} for "${res.name}".${detail}`,
+      res.status === "stopped" ? "info" : "warning",
+    );
+    return;
+  }
+  if (action === COPY_ACTION) {
+    const command = childResumeCommand(run, deps.childEntryPath);
+    try {
+      await copyToClipboard(command);
+    } catch {
+      // The notification still shows the command the user can copy.
+    }
+    ctx.ui.notify(command, "info");
+  }
+}
+
 export function registerRexCommands(options: {
   pi: ExtensionAPI;
   deps: RunnerDependencies;
@@ -370,11 +462,30 @@ export function registerRexCommands(options: {
         const started = `Started Rex subagent "${res.name}" (${res.id}) using ${res.model} [${res.thinking}] in block ${res.blockId}.`;
         ctx.ui.notify(res.deprecation ? `${started}\n${res.deprecation}` : started, "info");
       } catch (err) {
-        ctx.ui.notify(
-          `Failed to start "${roleName}": ${err instanceof Error ? err.message : String(err)}`,
-          "error",
-        );
+        const message = err instanceof Error ? err.message : String(err);
+        ctx.ui.notify(appendNextStep(`Failed to start "${roleName}": ${message}`, NEXT_STEP_DOCTOR), "error");
       }
+    },
+  });
+
+  pi.registerCommand("rex-agents", {
+    description: "List running Rex children and focus, interrupt, stop, or copy a resume command",
+    handler: async (_args: string, ctx: ExtensionCommandContext) => {
+      const runs = [...deps.runtime.runningSubagents.values()];
+      const text = formatRunningAgents(runs);
+      if (runs.length === 0 || !ctx.hasUI) {
+        ctx.ui.notify(text, "info");
+        return;
+      }
+      const picked = await ctx.ui.select(text, runs.map(agentChoice), { timeout: 60_000 });
+      if (!picked) return;
+      const run = runs.find((item) => agentChoice(item) === picked);
+      if (!run) return;
+      const action = await ctx.ui.select(picked, [FOCUS_ACTION, INTERRUPT_ACTION, STOP_ACTION, COPY_ACTION], {
+        timeout: 60_000,
+      });
+      if (!action) return;
+      await runAgentAction(deps, ctx, run, action);
     },
   });
 
@@ -448,8 +559,9 @@ export function registerRexCommands(options: {
           "info",
         );
       } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
         ctx.ui.notify(
-          `Failed to launch worktree "${branch}": ${err instanceof Error ? err.message : String(err)}`,
+          appendNextStep(`Failed to launch worktree "${branch}": ${message}`, NEXT_STEP_DOCTOR),
           "error",
         );
       }

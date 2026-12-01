@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { createLifecycle, markInterruptRequested, observeActivity } from "../../src/core/lifecycle.ts";
+import { createLifecycle, markInterruptRequested, observeActivity, observeBlockInspection } from "../../src/core/lifecycle.ts";
 import { INITIAL_IDLE_REMINDER, type AgentMode } from "../../src/core/mode.ts";
 import type { RunningSubagent } from "../../src/core/runner.ts";
 import { createRexAgentsExtension } from "../../src/extension/index.ts";
@@ -90,6 +90,32 @@ describe("Widget width invariants, amber border & tool/command registration", ()
     }
   });
 
+  it("shows waiting for you and waiting on child as different labels", () => {
+    const user = makeRun("user", "planner", false, "interactive");
+    let userLife = createLifecycle(1_000);
+    userLife = observeBlockInspection(
+      userLife,
+      { kind: "present", observedAt: 2_000, alive: true, ended: false, agentStatus: "idle" },
+      2_000,
+    ).lifecycle;
+    user.lifecycle = userLife;
+
+    const child = makeRun("child", "worker", false);
+    child.lifecycle = observeActivity(
+      createLifecycle(1_000),
+      { ts: 2_000, state: "waiting-child", toolName: "grandchildren" },
+      2_000,
+    );
+
+    const lines = renderSubagentWidgetLines([user, child], 80, mockTheme, 5_000);
+    const text = lines.join("\n");
+    assert.equal(text.includes("waiting for you"), true);
+    assert.equal(text.includes("waiting on child"), true);
+    for (const line of lines) {
+      assert.ok(visibleWidth(line) <= 80);
+    }
+  });
+
   it("shows the finish line only for an interactive child", () => {
     const interactive = renderSubagentWidgetLines(
       [makeRun("r1", "plan", false, "interactive")],
@@ -110,7 +136,7 @@ describe("Widget width invariants, amber border & tool/command registration", ()
     assert.ok(openOnlyHeader.includes("<warning>"));
   });
 
-  it("registers all 10 rex_agents tools and 6 rex-* commands without legacy name collisions", () => {
+  it("registers all 10 rex_agents tools and 7 rex-* commands without legacy name collisions", () => {
     const registeredTools: Array<{ name: string; namespace?: { name: string }; defaultActive?: boolean }> = [];
     const registeredCommands: string[] = [];
     const registeredRenderers: string[] = [];
@@ -152,7 +178,7 @@ describe("Widget width invariants, amber border & tool/command registration", ()
 
     assert.deepEqual(
       registeredCommands.sort(),
-      ["rex-agent", "rex-doctor", "rex-init", "rex-iterate", "rex-plan", "rex-worktree"],
+      ["rex-agent", "rex-agents", "rex-doctor", "rex-init", "rex-iterate", "rex-plan", "rex-worktree"],
     );
     assert.deepEqual(registeredRenderers.sort(), ["rex_agent_result", "rex_agent_status"]);
   });

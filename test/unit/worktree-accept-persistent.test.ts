@@ -86,6 +86,8 @@ describe("Managed Git worktrees, accept checks & persistent notice limits", () =
     });
     assert.equal(blockedOutside.removed, false);
     assert.ok(blockedOutside.error?.includes("outside the current session cwd"));
+    assert.match(blockedOutside.error ?? "", /\ncd /);
+    assert.match(blockedOutside.error ?? "", /\/rex-worktree remove ticket\/1$/);
 
     // Succeeds with preserve=true, kills rex session callback, keeps branch
     let killedSession: string | undefined;

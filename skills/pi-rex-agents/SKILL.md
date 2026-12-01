@@ -21,14 +21,15 @@ Use the `rex_agents` tool namespace (`rex_agent`, `rex_agent_list`, `rex_agent_i
 4. **Accept checks**:
    - Pass `accept: { run: "npm test" }` to make the child verify before finishing AND have the parent independently re-verify on completion.
 5. **Control & recovery**:
-   - `rex_agent_interrupt({ id | name })`: sends Escape to stop the current turn while keeping the Pi session open.
-   - `rex_agent_cancel({ id | name })`: records terminal cancel intent first (blocking fallbacks), terminates the ordinary run, and delivers one cancelled result.
+   - `rex_agent_stop({ id | name, scope: "turn" | "run" })`: `turn` sends Escape and leaves the session open. `run` stops the child. A specialist shuts down through its inbox. Any other run is cancelled.
+   - `rex_agent_interrupt`, `rex_agent_cancel`, and `rex_agent_stop` without `scope` still work. Each result includes one deprecation line.
    - `rex_agent_resume({ sessionPath, message, autoExit })`: resumes a prior Pi child session with its saved `.policy.json` tool restrictions (refuses managed worktree sessions; continue those in their retained Rex session).
-   - `rex_agent_send` / `rex_agent_stop`: sequential task dispatch and graceful shutdown for `mode: "specialist"`. `mode: "task"` returns the result and exits. `mode: "interactive"` stays open until `/rex-done`. `persistent` and `interactive` are deprecated aliases.
+   - `rex_agent_send` delivers the next task to an idle specialist. `mode: "task"` returns the result and exits. `mode: "interactive"` stays open until `/rex-done`. `persistent` and `interactive` are deprecated aliases.
 
 ## Slash Commands
 
 - `/rex-agent <role> <task>` or `/rex-agent list`
+- `/rex-agents` lists running children. Focus the block, interrupt the turn, stop the run, or copy the resume command from that list.
 - `/rex-worktree <branch> [task]` | `/rex-worktree list` | `/rex-worktree remove <target> [--preserve]`
 - `/rex-init` (imports `herdr-agents/config.json` when that file can be read, `--draft` to pick models, `--import-herdr`, `--resume-rules` for the Rex `init.lua` OSC 7577 snippet)
 - `/rex-plan <goal>`
