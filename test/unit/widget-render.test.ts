@@ -110,7 +110,7 @@ describe("Widget width invariants, amber border & tool/command registration", ()
     assert.ok(openOnlyHeader.includes("<warning>"));
   });
 
-  it("registers all 10 rex_agents tools and 6 rex-* commands without legacy name collisions", () => {
+  it("registers all 10 rex_agents tools and 7 rex-* commands without legacy name collisions", () => {
     const registeredTools: Array<{ name: string; namespace?: { name: string }; defaultActive?: boolean }> = [];
     const registeredCommands: string[] = [];
     const registeredRenderers: string[] = [];
@@ -152,7 +152,7 @@ describe("Widget width invariants, amber border & tool/command registration", ()
 
     assert.deepEqual(
       registeredCommands.sort(),
-      ["rex-agent", "rex-doctor", "rex-init", "rex-iterate", "rex-plan", "rex-worktree"],
+      ["rex-agent", "rex-agents", "rex-doctor", "rex-init", "rex-iterate", "rex-plan", "rex-worktree"],
     );
     assert.deepEqual(registeredRenderers.sort(), ["rex_agent_result", "rex_agent_status"]);
   });

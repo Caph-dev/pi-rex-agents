@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { childResumeCommand } from "../../src/extension/commands.ts";
 import { createRexAgentsExtension } from "../../src/extension/index.ts";
 import type { RexSurfaceProvider } from "../../src/rex/surface.ts";
 import { writeExitSidecarAtomic } from "../../src/core/completion.ts";
@@ -216,7 +217,75 @@ describe("phase 7 child control", () => {
       runtime.runningSubagents.clear();
     }
   });
+
+  it("/rex-agents text includes a running child's name", async () => {
+    const runtime = getOrCreateRuntimeState();
+    runtime.runningSubagents.clear();
+    const run = makeRun(tempDir, "kid", "scout-auth");
+    runtime.runningSubagents.set(run.id, run);
+    const commands = new Map<string, (args: string, ctx: CommandCtx) => Promise<void>>();
+    const pi = {
+      registerTool() {},
+      registerCommand(name: string, def: { handler: (args: string, ctx: CommandCtx) => Promise<void> }) {
+        commands.set(name, def.handler);
+      },
+      registerMessageRenderer() {},
+      on() {
+        return () => {};
+      },
+      events: {
+        on() {
+          return () => {};
+        },
+      },
+    };
+    createRexAgentsExtension({
+      agentDir: tempDir,
+      config: defaultRexAgentsConfig(),
+      surface: { async focusBlock() {} } as unknown as RexSurfaceProvider,
+    })(pi as unknown as ExtensionAPI);
+
+    const seen: string[] = [];
+    try {
+      await commands.get("rex-agents")?.("", {
+        hasUI: true,
+        cwd: tempDir,
+        ui: {
+          notify(message: string) {
+            seen.push(message);
+          },
+          async select(title: string) {
+            seen.push(title);
+            return undefined;
+          },
+        },
+      });
+      assert.match(seen.join("\n"), /scout-auth/);
+    } finally {
+      runtime.runningSubagents.clear();
+    }
+  });
+
+  it("copies a worktree resume command as pi --session and the session uuid", () => {
+    const sessionFile = join(tempDir, "wt.jsonl");
+    const id = "12345678-1234-1234-1234-123456789abc";
+    writeFileSync(sessionFile, `${JSON.stringify({ type: "session", id })}\n`);
+    const command = childResumeCommand(
+      { sessionFile, worktree: { branch: "feat/readme" } },
+      join(tempDir, "child.ts"),
+    );
+    assert.equal(command, `pi --session ${id}`);
+  });
 });
+
+type CommandCtx = {
+  hasUI: boolean;
+  cwd: string;
+  ui: {
+    notify: (message: string, type?: string) => void;
+    select: (title: string, options: string[]) => Promise<string | undefined>;
+  };
+};
 
 type ToolResult = { content?: Array<{ type?: string; text?: string }> };
 type ToolExecute = (id: string, params: { id?: string; scope?: string }) => Promise<ToolResult>;

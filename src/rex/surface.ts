@@ -407,6 +407,10 @@ export class RexSurfaceProvider {
     return this.client.sendKey(sessionId, blockId, "escape", { timeoutMs: 5_000 });
   }
 
+  focusBlock(sessionId: string, blockId: string): Promise<void> {
+    return this.client.focusBlock(sessionId, blockId, { timeoutMs: 5_000 });
+  }
+
   async closeBlock(sessionId: string | undefined, blockId: string): Promise<void> {
     try {
       await this.client.closeBlock(sessionId, blockId, { timeoutMs: 5_000 });

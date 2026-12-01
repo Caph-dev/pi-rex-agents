@@ -29,6 +29,7 @@ Use the `rex_agents` tool namespace (`rex_agent`, `rex_agent_list`, `rex_agent_i
 ## Slash Commands
 
 - `/rex-agent <role> <task>` or `/rex-agent list`
+- `/rex-agents` lists running children. Focus the block, interrupt the turn, stop the run, or copy the resume command from that list.
 - `/rex-worktree <branch> [task]` | `/rex-worktree list` | `/rex-worktree remove <target> [--preserve]`
 - `/rex-init` (imports `herdr-agents/config.json` when that file can be read, `--draft` to pick models, `--import-herdr`, `--resume-rules` for the Rex `init.lua` OSC 7577 snippet)
 - `/rex-plan <goal>`
