@@ -88,39 +88,36 @@ pi install .
 
 `/rex-init` 的写入会作用到当前会话。手改的文件在下一次启动 child 之前重新读入。
 
-### 用 /rex-init 起草模型
+### 用 /rex-init 设置任务模型
 
-至少有一个 provider 已认证后，在交互式 Pi TUI 里运行。
+在交互式 Pi TUI 里运行。
+
+`$PI_CODING_AGENT_DIR/herdr-agents/config.json` 可以导入时，`/rex-init` 先显示这份导入。加上 `--draft` 会跳过导入，改为逐个类别选择模型。加上 `--import-herdr` 会导入该文件。文件不存在时，Pi 会说明这一点，并且不写文件。
 
 1. 运行 `/rex-init`。
-2. 阅读预览。它列出全部六个类别，每个类别有一个或多个模型 id，以及一个 thinking 级别。
-3. 选择 **Approve & Write rex-agents/config.json**。
+2. 阅读预览。导入预览写出两个文件的路径。逐个类别选择时，`coding`、`review`、`recon`、`architecture` 各选一个已认证模型。`qa` 和 `docs` 可以选择 **Skip**。
+3. 写入之前，预览列出 `scout →`、`worker →`、`reviewer →`、`planner →`。每一行说明该模型是否在已认证目录里。
+4. 选择 **Approve & Write rex-agents/config.json**。
 
-通知是 `Saved task routing config to`，后面跟着配置文件路径。
+选中的类别只保存这一个模型。`coding`、`review`、`recon`、`architecture` 的 thinking 跟随对应内置 role。`qa` 和 `docs` 使用 `low`。
 
-**Cancel (keep unchanged)** 不会写文件。提示停满 60 秒也不会写文件。
+写入成功后的通知会重复这四行。导入的通知以 `Saved imported configuration to` 和配置路径开头。逐个类别选择的通知以 `Saved task routing config to` 和配置路径开头。
 
-`/rex-init` 后面的文字会作为备注抄进预览。它们不改变选中的模型。
+**Cancel (keep unchanged)** 不写文件，也不改变当前启用的工具。类别提示上的 **Cancel** 同样如此。提示停满 60 秒也一样。
 
-起草使用的是 Pi 已经拥有的模型。id 匹配 `opus`、`astra`、`sol`、`pro`、`sonnet`、`gpt-6.2` 或 `grok-4` 的模型，优先用于 `coding`、`review` 和 `architecture`。id 匹配 `flash`、`haiku`、`luna`、`mini` 或 `fast` 的模型，优先用于 `recon`、`qa` 和 `docs`。已认证模型里如果有与 coding 主模型不同的家族，`review` 会优先用它。起草写出的 thinking 是：`recon`、`qa`、`docs` 为 `low`，`coding` 为 `medium`，`review` 和 `architecture` 为 `high`。
+**Let the model draft** 会在当前会话启用 `rex_agent_write_models`，并且不写文件。该工具可以改写 `models.tasks` 和 `models.tasksThinking`，写入前会要求确认。新会话开始时这个工具是关闭的。
 
-预览出现之前，`/rex-init` 会在当前会话启用 `rex_agent_write_models`。取消预览后，这个工具仍然启用。新会话开始时它是关闭的。该工具可以改写 `models.tasks` 和 `models.tasksThinking`，写入前会要求同一次确认。
+`/rex-init` 后面的其他文字会被忽略。
 
-如果注册表里没有模型，Pi 会通知你先认证 provider，或直接编辑配置文件。它不会写文件。当前会话里的 `rex_agent_write_models` 仍然会启用。
+如果注册表里没有模型，Pi 会通知你先认证 provider，或直接编辑配置文件。它不会写文件。`rex_agent_write_models` 保持关闭。
 
 ### 导入已有的 herdr-agents 配置
 
-当 `$PI_CODING_AGENT_DIR/herdr-agents/config.json` 已经存在时用这一节。默认路径是 `~/.pi/agent/herdr-agents/config.json`。
+herdr 文件是 `$PI_CODING_AGENT_DIR/herdr-agents/config.json`。默认目录是 `~/.pi/agent`。
 
-1. 运行 `/rex-init --import-herdr`。
-2. 阅读预览。它写出 herdr 文件路径和 rex-agents 文件路径。
-3. 选择 **Approve & Write rex-agents/config.json**。
+导入会复制 `models`。下列字段在值合法时也会复制：`panes.mode`、`panes.direction`、`panes.maxPerTab`、`persistent.maxAgents`、`supervision.hangWarningMinutes`、`status.enabled`。herdr 里的其他键留在原文件。herdr 文件不会被修改。
 
-通知是 `Saved imported configuration to`，后面跟着配置文件路径。herdr 文件不会被修改。
-
-导入会复制 `models`。下列字段在值合法时也会复制：`panes.mode`、`panes.direction`、`panes.maxPerTab`、`persistent.maxAgents`、`supervision.hangWarningMinutes`、`status.enabled`。herdr 里的其他键留在原文件。
-
-herdr 文件不存在时，Pi 会说明这一点，并且不写文件。没有交互式 UI 时，命令拒绝，原文是 `Refusing config write without interactive UI approval.`
+没有交互式 UI 时，命令拒绝，原文是 `Refusing config write without interactive UI approval.`
 
 ### 直接编辑 config.json
 

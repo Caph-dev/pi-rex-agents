@@ -30,6 +30,6 @@ Use the `rex_agents` tool namespace (`rex_agent`, `rex_agent_list`, `rex_agent_i
 
 - `/rex-agent <role> <task>` or `/rex-agent list`
 - `/rex-worktree <branch> [task]` | `/rex-worktree list` | `/rex-worktree remove <target> [--preserve]`
-- `/rex-init` (`--import-herdr` to import existing `~/.pi/agent/herdr-agents/config.json`, `--resume-rules` for Rex `init.lua` OSC 7577 snippet)
+- `/rex-init` (imports `herdr-agents/config.json` when that file can be read, `--draft` to pick models, `--import-herdr`, `--resume-rules` for the Rex `init.lua` OSC 7577 snippet)
 - `/rex-plan <goal>`
 - `/rex-iterate <task>`
