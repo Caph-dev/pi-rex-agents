@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
-import { isAbsolute } from "node:path";
+import { realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { getRexAgentsConfigDir } from "../core/config.ts";
 
 const MAX_SEQUENCE_BYTES = 2048;
 const MAX_ARGV_ELEMENTS = 64;
@@ -85,28 +87,29 @@ export function shouldUnsetOsc7577ForChild(options: {
   return true;
 }
 
-/**
- * Generate ready-to-paste Rex `init.lua` trust rules so Rex resumes Pi sessions
- * started in retained panes / worktree sessions.
- */
-export function formatRexResumeTrustLua(options?: {
-  agentDir?: string;
-  sessionDir?: string;
-}): string {
-  const lines = [
-    "-- Trust Pi sessions reported via OSC 7577 (add to ~/.config/rex/init.lua)",
-    "local function trust_pi(name, ...)",
-    '  rex.set("resume.trust.pi_" .. name, { command = { "pi", ... } })',
-    "end",
-    "",
-    "local id = rex.match.uuid",
-    'trust_pi("plain", "--session", id)',
-    'trust_pi("readonly", "--session", id, "-t", "read,grep,find,ls")',
-  ];
-  if (options?.agentDir && options?.sessionDir) {
-    lines.push(
-      `trust_pi("custom_dir", "--agent-dir", ${JSON.stringify(options.agentDir)}, "--session-dir", ${JSON.stringify(options.sessionDir)}, "--session", id)`,
-    );
+function realDirectory(path: string): string {
+  const resolved = resolve(path);
+  try {
+    return realpathSync(resolved);
+  } catch (error) {
+    const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
+    if (code !== "ENOENT") throw error;
+    const parent = dirname(resolved);
+    if (parent === resolved) throw error;
+    return join(realDirectory(parent), basename(resolved));
   }
-  return lines.join("\n");
+}
+
+/**
+ * Rex `init.lua` rule for the worktree Pi resume command.
+ * The reported argv is `pi --session <uuid>` with no flags.
+ */
+export function formatRexResumeTrustLua(): string {
+  const worktrees = realDirectory(join(getRexAgentsConfigDir(), "worktrees"));
+  return [
+    'rex.set("resume.trust.pi_rex_worktree", {',
+    '  command = { "pi", "--session", rex.match.uuid },',
+    `  dir = ${JSON.stringify(worktrees)},`,
+    "})",
+  ].join("\n");
 }

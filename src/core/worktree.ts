@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { getRexAgentsConfigDir, getWorktreeRegistryPath, resolveAgentConfigDir } from "./config.ts";
@@ -39,6 +39,46 @@ export interface WorktreeInspection {
   untrackedFiles?: number;
   cleanState: WorktreeCleanState;
   error?: string;
+}
+
+function isLaunchSettings(text: string): boolean {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+  const record = parsed as Record<string, unknown>;
+  const keys = Object.keys(record);
+  if (keys.length !== 1 || keys[0] !== "extensions") return false;
+  const extensions = record.extensions;
+  return Array.isArray(extensions) && extensions.length === 1 && typeof extensions[0] === "string" && extensions[0].length > 0;
+}
+
+async function dropLaunchSettingsIfAlone(repoPath: string): Promise<void> {
+  if (!existsSync(repoPath)) return;
+  let status: string;
+  try {
+    status = await git(["status", "--porcelain"], repoPath);
+  } catch {
+    return;
+  }
+  const lines = status.split(/\r?\n/).filter((line) => line.length > 0);
+  if (lines.length !== 1 || !lines[0]?.startsWith("?? ")) return;
+  const rel = lines[0].slice(3);
+  if (rel !== ".pi/" && rel !== ".pi/settings.json") return;
+  const piDir = join(repoPath, ".pi");
+  let names: string[];
+  try {
+    names = readdirSync(piDir);
+  } catch {
+    return;
+  }
+  if (names.length !== 1 || names[0] !== "settings.json") return;
+  const settingsPath = join(piDir, "settings.json");
+  if (!isLaunchSettings(readFileSync(settingsPath, "utf8"))) return;
+  rmSync(piDir, { recursive: true, force: true });
 }
 
 async function git(args: readonly string[], cwd: string): Promise<string> {
@@ -281,6 +321,7 @@ export async function removeManagedWorktree(options: {
     };
   }
 
+  await dropLaunchSettingsIfAlone(record.path);
   const inspection = await inspectWorktree(record);
   if (inspection.exists && inspection.cleanState === "unknown") {
     return {

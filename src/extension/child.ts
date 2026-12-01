@@ -60,6 +60,44 @@ export function buildCompletionSidecar(
   };
 }
 
+type SeededEntry = {
+  type?: string;
+  parentId?: string | null;
+  message?: { role?: string; content?: unknown };
+};
+
+export function worktreeSeededTask(branch: readonly SeededEntry[]): string | null {
+  const leaf = branch[branch.length - 1];
+  if (!leaf || leaf.type !== "message" || leaf.message?.role !== "user") return null;
+  const content = leaf.message.content;
+  if (typeof content === "string") return content.length > 0 ? content : null;
+  if (!Array.isArray(content)) return null;
+  const text = content
+    .map((part) => {
+      if (!part || typeof part !== "object") return "";
+      const record = part as { type?: unknown; text?: unknown };
+      return record.type === "text" && typeof record.text === "string" ? record.text : "";
+    })
+    .filter((part) => part.length > 0)
+    .join("\n");
+  return text.length > 0 ? text : null;
+}
+
+function submitSeededWorktreeTask(pi: ExtensionAPI, ctx: ExtensionContext): void {
+  if (process.env.PI_REX_AGENT_WORKTREE !== "1") return;
+  const branch = ctx.sessionManager.getBranch();
+  const text = worktreeSeededTask(branch);
+  if (!text) return;
+  const leaf = branch[branch.length - 1];
+  const manager = ctx.sessionManager as ExtensionContext["sessionManager"] & {
+    branch?(id: string): void;
+  };
+  if (typeof leaf?.parentId === "string" && typeof manager.branch === "function") {
+    manager.branch(leaf.parentId);
+  }
+  pi.sendUserMessage(text, { expandPromptTemplates: true });
+}
+
 export function parseDeniedToolsEnv(rawValue: string | undefined): string[] {
   return (rawValue ?? "")
     .split(",")
@@ -198,6 +236,7 @@ export default function (pi: ExtensionAPI) {
     availableTools = pi.getActiveTools();
     renderToolsWidget(ctx);
     emitActivity("starting", undefined, true);
+    submitSeededWorktreeTask(pi, ctx);
 
     if (persistent && inboxFile && !inboxTimer) {
       inboxTimer = setInterval(() => {

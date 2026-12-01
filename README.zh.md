@@ -174,7 +174,7 @@ JSON 格式错误会抛出 `Malformed JSON in` 加路径。类型错误会抛出
 2. 从通知里复制 Lua。
 3. 粘贴到 `~/.config/rex/init.lua`。
 
-这条命令不修改 `init.lua`。片段信任 `pi --session <uuid>`。它也信任带 `-t read,grep,find,ls` 的同一条命令。
+这条命令不修改 `init.lua`。片段信任 `pi --session` 加 UUID，没有其他参数。目录是 worktrees 目录的真实路径。
 
 ## 使用 parent session
 

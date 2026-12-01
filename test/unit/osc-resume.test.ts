@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { realpathSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { describe, it } from "node:test";
+import { getRexAgentsConfigDir } from "../../src/core/config.ts";
 import {
   formatOsc7577Clear,
   formatOsc7577Report,
@@ -61,9 +64,28 @@ describe("OSC 7577 formatting, child policy & Lua trust helper", () => {
     assert.equal(shouldUnsetOsc7577ForChild({ worktree: true, persistent: false, resumeWorktrees: false }), true);
   });
 
-  it("generates Rex init.lua resume trust snippet", () => {
-    const lua = formatRexResumeTrustLua({ agentDir: "/tmp/a", sessionDir: "/tmp/s" });
-    assert.ok(lua.includes('trust_pi("plain", "--session", id)'));
-    assert.ok(lua.includes('trust_pi("custom_dir", "--agent-dir", "/tmp/a"'));
+  it("trusts the worktree pi resume command", () => {
+    const lua = formatRexResumeTrustLua();
+    assert.equal(
+      lua,
+      [
+        'rex.set("resume.trust.pi_rex_worktree", {',
+        '  command = { "pi", "--session", rex.match.uuid },',
+        `  dir = ${JSON.stringify(realWorktreesDir())},`,
+        "})",
+      ].join("\n"),
+    );
   });
 });
+
+function realWorktreesDir(path = resolve(join(getRexAgentsConfigDir(), "worktrees"))): string {
+  try {
+    return realpathSync(path);
+  } catch (error) {
+    const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
+    if (code !== "ENOENT") throw error;
+    const parent = dirname(path);
+    if (parent === path) throw error;
+    return join(realWorktreesDir(parent), basename(path));
+  }
+}

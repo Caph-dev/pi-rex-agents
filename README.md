@@ -174,7 +174,7 @@ Ordinary children unset `OSC7577_TOKEN`. Rex will not resume them. A worktree ch
 2. Copy the Lua from the notification.
 3. Paste it into `~/.config/rex/init.lua`.
 
-The command does not edit `init.lua`. The snippet trusts `pi --session <uuid>`. It also trusts that command with `-t read,grep,find,ls`.
+The command does not edit `init.lua`. The snippet trusts `pi --session` with a UUID and no other arguments. The directory is the real path of the worktrees directory.
 
 ## Use the parent session
 
