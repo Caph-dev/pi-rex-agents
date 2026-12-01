@@ -16,6 +16,7 @@ import {
 } from "./catalog.ts";
 import {
   readActivitySnapshot,
+  resolvePaneKeepOpen,
   waitForCompletion,
   type CompletionResult,
 } from "./completion.ts";
@@ -784,7 +785,7 @@ export async function launchSubagent(
   };
 }
 
-async function monitorOrdinaryRun(
+export async function monitorOrdinaryRun(
   deps: RunnerDependencies,
   running: RunningSubagent,
   agentDefs: AgentDefinition | null,
@@ -897,12 +898,12 @@ async function monitorOrdinaryRun(
       };
     }
 
-    const keepOpen =
-      completion.keepOpen !== undefined
-        ? completion.keepOpen
-        : running.worktree
-          ? true
-          : !running.closeOnDone;
+    const keepOpen = resolvePaneKeepOpen({
+      failed: isError,
+      requestedKeepOpen: completion.keepOpen,
+      closeOnDone: running.closeOnDone,
+      worktree: Boolean(running.worktree),
+    });
 
     if (!keepOpen && !running.worktree) {
       await deps.surface.closeBlock(running.rexSessionId, running.blockId).catch(() => {});

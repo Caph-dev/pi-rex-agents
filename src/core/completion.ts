@@ -22,6 +22,18 @@ export interface CompletionResult {
   keepOpen?: boolean;
 }
 
+export function resolvePaneKeepOpen(input: {
+  failed: boolean;
+  requestedKeepOpen: boolean | undefined;
+  closeOnDone: boolean;
+  worktree: boolean;
+}): boolean {
+  if (input.failed) return true;
+  if (input.requestedKeepOpen !== undefined) return input.requestedKeepOpen;
+  if (input.worktree) return true;
+  return !input.closeOnDone;
+}
+
 export function getExitSidecarPath(sessionFile: string): string {
   return `${sessionFile}.exit`;
 }
