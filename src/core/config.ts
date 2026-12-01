@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
@@ -91,21 +91,158 @@ export interface RexAgentsConfig {
 }
 
 const VALID_THINKING = new Set<string>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
-const KNOWN_TOP_KEYS = new Set([
-  "status",
-  "rex",
-  "panes",
-  "behavior",
-  "models",
-  "persistent",
-  "spawning",
-  "supervision",
-  "guidelines",
-  "outcomeLedger",
-]);
+
+type FieldNode = "leaf" | "open" | { readonly [key: string]: FieldNode };
+
+const TASK_FIELDS: FieldNode = {
+  coding: "leaf",
+  review: "leaf",
+  recon: "leaf",
+  qa: "leaf",
+  architecture: "leaf",
+  docs: "leaf",
+};
+
+const CONFIG_FIELDS: FieldNode = {
+  status: { enabled: "leaf" },
+  rex: {
+    allowOutsideRex: "leaf",
+    oscStatus: "leaf",
+    resumeWorktrees: "leaf",
+    useEventStream: "leaf",
+  },
+  panes: { mode: "leaf", direction: "leaf", maxPerTab: "leaf" },
+  behavior: { closeOnDone: "leaf", separateChildSessions: "leaf" },
+  models: {
+    default: "leaf",
+    agents: "open",
+    tasks: TASK_FIELDS,
+    tasksThinking: TASK_FIELDS,
+    tasksMeta: { generatedAt: "leaf", method: "leaf" },
+  },
+  persistent: { maxAgents: "leaf", maxNotices: "leaf", noticeMinIntervalMs: "leaf" },
+  spawning: { maxDepth: "leaf" },
+  supervision: { pollIntervalMs: "leaf", hangWarningMinutes: "leaf" },
+  guidelines: { launchRoster: "leaf" },
+  outcomeLedger: "leaf",
+};
+
+export interface LoadedRexConfig {
+  path: string;
+  mtimeMs: number | null;
+  error: string | null;
+  config: RexAgentsConfig;
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function editDistance(left: string, right: string): number {
+  if (Math.abs(left.length - right.length) > 2) return 3;
+  const width = right.length + 1;
+  const row = new Array<number>(width);
+  for (let col = 0; col < width; col += 1) row[col] = col;
+  for (let i = 1; i <= left.length; i += 1) {
+    let previous = row[0] ?? 0;
+    row[0] = i;
+    for (let col = 1; col < width; col += 1) {
+      const current = row[col] ?? 0;
+      const cost = left.charCodeAt(i - 1) === right.charCodeAt(col - 1) ? 0 : 1;
+      const next = Math.min((row[col - 1] ?? 0) + 1, current + 1, previous + cost);
+      previous = current;
+      row[col] = next;
+    }
+  }
+  return row[width - 1] ?? 3;
+}
+
+function suggestionFor(key: string, known: readonly string[]): string | null {
+  let best = 3;
+  const hits: string[] = [];
+  for (const candidate of known) {
+    const distance = editDistance(key, candidate);
+    if (distance === 0 || distance > 2) continue;
+    if (distance < best) {
+      best = distance;
+      hits.length = 0;
+      hits.push(candidate);
+    } else if (distance === best) {
+      hits.push(candidate);
+    }
+  }
+  if (hits.length === 0) return null;
+  return hits.join('" or "');
+}
+
+function unknownKeyWarning(path: string, source: string, known: readonly string[]): string {
+  const key = path.includes(".") ? path.slice(path.lastIndexOf(".") + 1) : path;
+  const suggestion = suggestionFor(key, known);
+  const base = `Unknown config key "${path}" in ${source}`;
+  return suggestion ? `${base} (did you mean "${suggestion}"?)` : base;
+}
+
+function collectUnknownKeys(
+  value: unknown,
+  schema: FieldNode,
+  path: string,
+  source: string,
+  warnings: string[],
+): void {
+  if (schema === "leaf" || schema === "open" || !isPlainObject(value)) return;
+  const known = Object.keys(schema);
+  for (const key of Object.keys(value)) {
+    const childPath = path ? `${path}.${key}` : key;
+    const child = schema[key];
+    if (!child) {
+      warnings.push(unknownKeyWarning(childPath, source, known));
+      continue;
+    }
+    collectUnknownKeys(value[key], child, childPath, source, warnings);
+  }
+}
+
+function sameJson(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
+    return left.every((item, index) => sameJson(item, right[index]));
+  }
+  if (isPlainObject(left) && isPlainObject(right)) {
+    const leftKeys = Object.keys(left);
+    const rightKeys = Object.keys(right);
+    if (leftKeys.length !== rightKeys.length) return false;
+    return leftKeys.every((key) => sameJson(left[key], right[key]));
+  }
+  return false;
+}
+
+function pruneValue(value: unknown, defaults: unknown): unknown {
+  if (isPlainObject(value)) {
+    const defaultsObj = isPlainObject(defaults) ? defaults : {};
+    const out: Record<string, unknown> = {};
+    for (const [key, child] of Object.entries(value)) {
+      if (!Object.prototype.hasOwnProperty.call(defaultsObj, key)) {
+        out[key] = child;
+        continue;
+      }
+      const pruned = pruneValue(child, defaultsObj[key]);
+      if (pruned !== undefined) out[key] = pruned;
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  }
+  return sameJson(value, defaults) ? undefined : value;
+}
+
+function defaultConfigRaw(): Record<string, unknown> {
+  const raw = { ...defaultRexAgentsConfig() } as Record<string, unknown>;
+  delete raw.warnings;
+  return raw;
+}
+
+function pruneConfigRaw(raw: Record<string, unknown>): Record<string, unknown> {
+  const pruned = pruneValue(raw, defaultConfigRaw());
+  return isPlainObject(pruned) ? pruned : {};
 }
 
 export function resolveAgentConfigDir(): string {
@@ -189,7 +326,11 @@ function assertPositiveInt(val: unknown, path: string, min = 1): number {
   return val;
 }
 
-function parseModelsSection(rawModels: unknown, source: string): ModelConfig {
+function parseModelsSection(
+  rawModels: unknown,
+  source: string,
+  unknownCategory: "throw" | "skip" = "throw",
+): ModelConfig {
   const models: ModelConfig = { agents: {}, tasks: {}, tasksThinking: {} };
   if (rawModels === undefined) return models;
   if (!isPlainObject(rawModels)) throw new Error(`Invalid config in ${source}: models must be an object`);
@@ -219,6 +360,7 @@ function parseModelsSection(rawModels: unknown, source: string): ModelConfig {
     }
     for (const [cat, list] of Object.entries(rawModels.tasks)) {
       if (!TASK_CATEGORIES.includes(cat as TaskCategory)) {
+        if (unknownCategory === "skip") continue;
         throw new Error(`Invalid config in ${source}: unknown task category models.tasks.${cat}`);
       }
       if (!Array.isArray(list) || list.some((item) => typeof item !== "string" || !item.trim())) {
@@ -234,6 +376,7 @@ function parseModelsSection(rawModels: unknown, source: string): ModelConfig {
     }
     for (const [cat, level] of Object.entries(rawModels.tasksThinking)) {
       if (!TASK_CATEGORIES.includes(cat as TaskCategory)) {
+        if (unknownCategory === "skip") continue;
         throw new Error(`Invalid config in ${source}: unknown task category models.tasksThinking.${cat}`);
       }
       if (typeof level !== "string" || !VALID_THINKING.has(level)) {
@@ -259,11 +402,7 @@ export function parseRexAgentsConfig(raw: unknown, source = "config.json"): RexA
   }
 
   const cfg = defaultRexAgentsConfig();
-  for (const key of Object.keys(raw)) {
-    if (!KNOWN_TOP_KEYS.has(key)) {
-      cfg.warnings.push(`Unknown config key "${key}" in ${source}`);
-    }
-  }
+  collectUnknownKeys(raw, CONFIG_FIELDS, "", source, cfg.warnings);
 
   if (raw.status !== undefined) {
     if (!isPlainObject(raw.status)) throw new Error(`Invalid config in ${source}: status must be an object`);
@@ -320,7 +459,7 @@ export function parseRexAgentsConfig(raw: unknown, source = "config.json"): RexA
     }
   }
 
-  cfg.models = parseModelsSection(raw.models, source);
+  cfg.models = parseModelsSection(raw.models, source, "skip");
 
   if (raw.persistent !== undefined) {
     if (!isPlainObject(raw.persistent)) throw new Error(`Invalid config in ${source}: persistent must be an object`);
@@ -374,45 +513,88 @@ export function parseRexAgentsConfig(raw: unknown, source = "config.json"): RexA
   return cfg;
 }
 
+function readUserConfigText(
+  configPath: string,
+  examplePath?: string,
+): { text: string | null; source: string; mtimeMs: number | null; error: string | null } {
+  try {
+    const stat = statSync(configPath);
+    return {
+      text: readFileSync(configPath, "utf8"),
+      source: configPath,
+      mtimeMs: stat.mtimeMs,
+      error: null,
+    };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT") {
+      const message = error instanceof Error ? error.message : String(error);
+      return { text: null, source: configPath, mtimeMs: null, error: `Cannot read ${configPath}: ${message}` };
+    }
+  }
+
+  if (!examplePath) return { text: null, source: configPath, mtimeMs: null, error: null };
+  try {
+    return {
+      text: readFileSync(examplePath, "utf8"),
+      source: examplePath,
+      mtimeMs: null,
+      error: null,
+    };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return { text: null, source: configPath, mtimeMs: null, error: null };
+    const message = error instanceof Error ? error.message : String(error);
+    return { text: null, source: examplePath, mtimeMs: null, error: `Cannot read ${examplePath}: ${message}` };
+  }
+}
+
 export function loadRexAgentsConfig(options?: {
   agentDir?: string;
   examplePath?: string;
-}): RexAgentsConfig {
+}): LoadedRexConfig {
   const agentDir = options?.agentDir ?? resolveAgentConfigDir();
   const configPath = getRexAgentsConfigPath(agentDir);
-  let text: string;
-  let source = configPath;
-
-  try {
-    text = readFileSync(configPath, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      throw error;
-    }
-    if (!options?.examplePath) {
-      return defaultRexAgentsConfig();
-    }
-    try {
-      source = options.examplePath;
-      text = readFileSync(options.examplePath, "utf8");
-    } catch (exampleError) {
-      if ((exampleError as NodeJS.ErrnoException).code === "ENOENT") {
-        return defaultRexAgentsConfig();
-      }
-      throw exampleError;
-    }
+  const read = readUserConfigText(configPath, options?.examplePath);
+  if (read.error || read.text === null) {
+    return {
+      path: configPath,
+      mtimeMs: read.mtimeMs,
+      error: read.error,
+      config: defaultRexAgentsConfig(),
+    };
   }
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = JSON.parse(read.text);
   } catch (error) {
-    throw new Error(
-      `Malformed JSON in ${source}: ${error instanceof Error ? error.message : String(error)}`,
-      { cause: error },
-    );
+    const detail = error instanceof Error ? error.message : String(error);
+    return {
+      path: configPath,
+      mtimeMs: read.mtimeMs,
+      error: `Malformed JSON in ${read.source}: ${detail}`,
+      config: defaultRexAgentsConfig(),
+    };
   }
-  return parseRexAgentsConfig(parsed, source);
+
+  try {
+    return {
+      path: configPath,
+      mtimeMs: read.mtimeMs,
+      error: null,
+      config: parseRexAgentsConfig(parsed, read.source),
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const errorText = message.includes(read.source) ? message : `Invalid config in ${read.source}: ${message}`;
+    return {
+      path: configPath,
+      mtimeMs: read.mtimeMs,
+      error: errorText,
+      config: defaultRexAgentsConfig(),
+    };
+  }
 }
 
 function hashText(text: string): string {
@@ -527,6 +709,7 @@ export function readHerdrImportableConfig(agentDir = resolveAgentConfigDir()): H
 
 export function writeTaskModelsConfig(options: {
   agentDir?: string;
+  /** Callers may pass this. The write reads the current config file only. */
   examplePath?: string;
   tasks: Partial<Record<TaskCategory, string[]>>;
   tasksThinking?: Partial<Record<TaskCategory, ThinkingLevel>>;
@@ -543,21 +726,7 @@ export function writeTaskModelsConfig(options: {
   const agentDir = options.agentDir ?? resolveAgentConfigDir();
   const configPath = getRexAgentsConfigPath(agentDir);
   const snapshot = readRawConfigSnapshot(configPath);
-  let baseRaw: Record<string, unknown> = snapshot.raw;
-  if (!snapshot.exists && options.examplePath) {
-    try {
-      const ex = JSON.parse(readFileSync(options.examplePath, "utf8"));
-      if (isPlainObject(ex)) baseRaw = ex;
-    } catch {
-      // use empty base
-    }
-  }
-
-  const nextRaw: Record<string, unknown> = { ...baseRaw };
-  if (!isPlainObject(nextRaw.status)) nextRaw.status = { enabled: true };
-  if (!isPlainObject(nextRaw.rex)) {
-    nextRaw.rex = defaultRexAgentsConfig().rex;
-  }
+  const nextRaw: Record<string, unknown> = { ...snapshot.raw };
 
   const existingModels = isPlainObject(nextRaw.models) ? { ...nextRaw.models } : {};
   existingModels.tasks = options.tasks;
@@ -603,7 +772,8 @@ export function writeTaskModelsConfig(options: {
     };
   }
 
-  const validated = parseRexAgentsConfig(nextRaw, configPath);
-  writeConfigAtomically(configPath, snapshot.digest, nextRaw);
+  const stored = pruneConfigRaw(nextRaw);
+  const validated = parseRexAgentsConfig(stored, configPath);
+  writeConfigAtomically(configPath, snapshot.digest, stored);
   return { path: configPath, config: validated };
 }

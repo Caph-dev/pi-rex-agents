@@ -100,12 +100,16 @@ function realDirectory(path: string): string {
   }
 }
 
+export function getRexWorktreesDir(agentDir?: string): string {
+  return realDirectory(join(getRexAgentsConfigDir(agentDir), "worktrees"));
+}
+
 /**
  * Rex `init.lua` rule for the worktree Pi resume command.
  * The reported argv is `pi --session <uuid>` with no flags.
  */
-export function formatRexResumeTrustLua(): string {
-  const worktrees = realDirectory(join(getRexAgentsConfigDir(), "worktrees"));
+export function formatRexResumeTrustLua(agentDir?: string): string {
+  const worktrees = getRexWorktreesDir(agentDir);
   return [
     'rex.set("resume.trust.pi_rex_worktree", {',
     '  command = { "pi", "--session", rex.match.uuid },',
