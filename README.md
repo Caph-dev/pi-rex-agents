@@ -88,39 +88,36 @@ If that file is missing, the extension reads [`config.json.example`](config.json
 
 `/rex-init` applies its write to the current session. A hand edit is read before the next child launch.
 
-### Draft models with /rex-init
+### Set task models with /rex-init
 
-Run this in the interactive Pi TUI, after at least one provider is authenticated.
+Run this in the interactive Pi TUI.
+
+When `$PI_CODING_AGENT_DIR/herdr-agents/config.json` can be imported, `/rex-init` shows that import first. Pass `--draft` to skip the import and pick models yourself. Pass `--import-herdr` to import that file. If the file is missing, Pi says so and writes nothing.
 
 1. Run `/rex-init`.
-2. Read the preview. It lists all six categories, each with one or more model ids and a thinking level.
-3. Choose **Approve & Write rex-agents/config.json**.
+2. Read the preview. An import names both files. A category run asks you to pick one authenticated model for `coding`, `review`, `recon`, and `architecture`. `qa` and `docs` include **Skip**.
+3. Before the write, the preview lists `scout →`, `worker →`, `reviewer →`, and `planner →`. Each line says whether that model is in the authenticated catalog.
+4. Choose **Approve & Write rex-agents/config.json**.
 
-The notification is `Saved task routing config to` followed by the config path.
+A chosen category stores that one model. Thinking follows the bundled role for `coding`, `review`, `recon`, and `architecture`. `qa` and `docs` use `low`.
 
-**Cancel (keep unchanged)** writes nothing. The prompt also writes nothing if it sits for 60 seconds.
+The notice repeats those four lines. An import notice starts with `Saved imported configuration to` and the config path. A category notice starts with `Saved task routing config to` and the config path.
 
-Words after `/rex-init` are copied into the preview as a note. They do not change the chosen models.
+**Cancel (keep unchanged)** writes nothing and leaves the active tools unchanged. **Cancel** on a category prompt does the same. A prompt that sits for 60 seconds does the same.
 
-The draft reads the models Pi already has. A model whose id matches `opus`, `astra`, `sol`, `pro`, `sonnet`, `gpt-6.2`, or `grok-4` is preferred for `coding`, `review`, and `architecture`. A model whose id matches `flash`, `haiku`, `luna`, `mini`, or `fast` is preferred for `recon`, `qa`, and `docs`. `review` prefers a different model family from the coding primary when one is authenticated. Thinking levels in the draft are `low` for `recon`, `qa`, and `docs`, `medium` for `coding`, and `high` for `review` and `architecture`.
+**Let the model draft** enables `rex_agent_write_models` for this session and writes nothing. The tool can rewrite `models.tasks` and `models.tasksThinking`. It asks for approval before it writes. A new session starts with the tool inactive.
 
-Before the preview, `/rex-init` enables `rex_agent_write_models` for this session only. Canceling the preview leaves that tool enabled. A new session starts with the tool inactive. The tool can rewrite `models.tasks` and `models.tasksThinking`, and it asks for the same approval before it writes.
+Extra words after `/rex-init` are ignored.
 
-If the registry has no models, Pi notifies you to authenticate a provider or to edit the config file. Nothing is written. `rex_agent_write_models` is still enabled for this session.
+If the registry has no models, Pi tells you to authenticate a provider or to edit the config file. Nothing is written. `rex_agent_write_models` stays inactive.
 
 ### Import an existing herdr-agents config
 
-Use this when `$PI_CODING_AGENT_DIR/herdr-agents/config.json` already exists. The default path is `~/.pi/agent/herdr-agents/config.json`.
+The herdr file is `$PI_CODING_AGENT_DIR/herdr-agents/config.json`. The default directory is `~/.pi/agent`.
 
-1. Run `/rex-init --import-herdr`.
-2. Read the preview. It names the herdr file and the rex-agents file.
-3. Choose **Approve & Write rex-agents/config.json**.
+The import copies `models`. It also copies `panes.mode`, `panes.direction`, `panes.maxPerTab`, `persistent.maxAgents`, `supervision.hangWarningMinutes`, and `status.enabled` when those values are valid. Other herdr keys stay in the herdr file. The herdr file is not modified.
 
-The notification is `Saved imported configuration to` followed by the config path. The herdr file is not modified.
-
-The import copies `models`. It also copies `panes.mode`, `panes.direction`, `panes.maxPerTab`, `persistent.maxAgents`, `supervision.hangWarningMinutes`, and `status.enabled` when those values are valid. Other herdr keys stay behind.
-
-If the herdr file is missing, Pi says so and writes nothing. Without an interactive UI, the command refuses with `Refusing config write without interactive UI approval.`
+Without an interactive UI, the command refuses with `Refusing config write without interactive UI approval.`
 
 ### Edit config.json
 

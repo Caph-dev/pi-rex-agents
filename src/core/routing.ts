@@ -257,18 +257,3 @@ export function appendOutcomeLedger(
     // non-fatal ledger write
   }
 }
-
-export function getModelFamily(fullId: string): string {
-  const { modelId } = splitProviderModel(fullId);
-  const lower = modelId.toLowerCase();
-  if (lower.includes("claude")) return "anthropic-claude";
-  if (lower.includes("gpt") || lower.includes("o1") || lower.includes("o3") || lower.includes("o4") || lower.includes("codex")) {
-    return "openai-gpt";
-  }
-  if (lower.includes("gemini")) return "google-gemini";
-  if (lower.includes("grok")) return "xai-grok";
-  if (lower.includes("deepseek")) return "deepseek";
-  if (lower.includes("qwen")) return "qwen";
-  if (lower.includes("glm") || lower.includes("zhipu")) return "glm";
-  return splitProviderModel(fullId).provider || lower;
-}

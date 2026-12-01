@@ -538,7 +538,7 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
       },
     });
 
-    // 10. rex_agent_write_models (approval-gated, defaultActive: false until /rex-init)
+    // 10. rex_agent_write_models (inactive until /rex-init "Let the model draft")
     pi.registerTool({
       name: "rex_agent_write_models",
       label: "Rex Agent Write Models",
