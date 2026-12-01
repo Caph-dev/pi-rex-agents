@@ -51,6 +51,7 @@ export interface BuiltHarnessCommand {
   activityFile?: string;
   piToolPolicy?: Omit<PiToolPolicy, "version" | "owner">;
   scriptPreamble: string;
+  sessionFile?: string;
 }
 
 export interface SubagentResultContext {

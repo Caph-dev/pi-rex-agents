@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { shellQuote } from "../../src/core/host-text.ts";
 import { getHarnessDriver } from "../../src/harness/registry.ts";
@@ -18,7 +18,26 @@ describe("Harness drivers & launch script env hygiene", () => {
 
   afterEach(() => {
     rmSync(tempDir, { recursive: true, force: true });
+    rmSync(defaultSessionDir(tempDir), { recursive: true, force: true });
   });
+
+  function defaultSessionDir(cwd: string): string {
+    const resolved = resolve(cwd);
+    const encoded = `--${resolved.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
+    return join(homedir(), ".pi", "agent", "sessions", encoded);
+  }
+
+  function piTokens(command: string): string[] {
+    const line = command.split("\n").find((item) => item.startsWith("pi ") || item.startsWith("pi\t"));
+    assert.ok(line, "pi command line");
+    return line.split(" ").filter((item) => item.length > 0);
+  }
+
+  function sessionPathFromPreamble(preamble: string): string {
+    const line = preamble.split("\n").find((item) => item.startsWith("export PI_REX_AGENT_SESSION="));
+    assert.ok(line, "PI_REX_AGENT_SESSION");
+    return line.slice("export PI_REX_AGENT_SESSION=".length);
+  }
 
   function baseContext(overrides?: Partial<SubagentLaunchContext>): SubagentLaunchContext {
     return {
@@ -69,6 +88,10 @@ describe("Harness drivers & launch script env hygiene", () => {
     assert.ok(built.scriptPreamble.includes("export PI_PROGRAM_STATUS=1"));
     assert.ok(built.scriptPreamble.includes("export PI_REX_AGENT_AUTO_EXIT=1"));
     assert.ok(built.command.includes("--tools read,bash,rex_agent_done,rex_agent_ping"));
+    assert.ok(built.command.includes("--model anthropic/claude-sonnet-4-6"));
+    assert.ok(built.command.includes("--name"));
+    assert.ok(built.command.includes("--thinking low"));
+    assert.match(built.command, /@\S+\.md/);
     assert.ok(built.command.includes("__REX_AGENT_DONE_"));
 
     const scriptPath = join(tempDir, "launch.sh");
@@ -201,6 +224,74 @@ describe("Harness drivers & launch script env hygiene", () => {
     assert.ok(failed);
     assert.equal(failed.summary.includes("command not found"), true);
     assert.equal(failed.summary.includes("__REX_AGENT_DONE_127__"), false);
+  });
+
+  it("builds a worktree pi command from the argv pi will report", () => {
+    const driver = getHarnessDriver("pi");
+    const built = driver.buildCommand(
+      baseContext({
+        isWorktree: true,
+        toolsOverride: "read,bash",
+        skillsOverride: "review",
+        identity: "You are the scout.",
+        task: "Map the auth flow",
+        roleBlock: "# Scout role",
+        modeHint: "Stay read-only.",
+        summaryInstruction: "Quote the paths.",
+      }),
+    );
+
+    const tokens = piTokens(built.command);
+    const sessionFlag = tokens.indexOf("--session");
+    assert.ok(sessionFlag > 0);
+    const sessionId = tokens[sessionFlag + 1];
+    assert.match(sessionId ?? "", /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+
+    const sessionFile = sessionPathFromPreamble(built.scriptPreamble);
+    assert.equal(sessionFile.startsWith(`${defaultSessionDir(tempDir)}/`), true);
+    const lines = readFileSync(sessionFile, "utf8")
+      .split("\n")
+      .filter((line) => line.length > 0)
+      .map((line) => JSON.parse(line) as { type?: string; id?: string; provider?: string; modelId?: string; thinkingLevel?: string; message?: { role?: string; content?: unknown } });
+    const header = lines[0];
+    assert.equal(header?.type, "session");
+    assert.equal(header?.id, sessionId);
+
+    const model = lines.find((line) => line.type === "model_change");
+    assert.equal(model?.provider, "anthropic");
+    assert.equal(model?.modelId, "claude-sonnet-4-6");
+    const thinking = lines.find((line) => line.type === "thinking_level_change");
+    assert.equal(thinking?.thinkingLevel, "low");
+    const user = lines.find((line) => line.type === "message" && line.message?.role === "user");
+    const text = JSON.stringify(user?.message?.content);
+    assert.ok(text.includes("Map the auth flow"));
+    assert.ok(text.includes("# Scout role"));
+    assert.ok(text.includes("/skill:review"));
+
+    const promptFlag = tokens.indexOf("--append-system-prompt");
+    assert.ok(promptFlag > sessionFlag);
+    const promptPath = tokens[promptFlag + 1];
+    assert.equal(readFileSync(promptPath ?? "", "utf8"), "You are the scout.");
+
+    assert.deepEqual(tokens, [
+      "pi",
+      "--session",
+      sessionId,
+      "-e",
+      "/ext/child.ts",
+      "--tools",
+      "read,bash,rex_agent_done,rex_agent_ping",
+      "--append-system-prompt",
+      promptPath,
+    ]);
+    assert.equal(built.command.includes("--session-dir"), false);
+    assert.equal(built.command.includes("--name"), false);
+    assert.equal(built.command.includes("--model"), false);
+    assert.equal(built.command.includes("--thinking"), false);
+    assert.equal(built.command.includes("Map the auth flow"), false);
+    assert.ok(built.scriptPreamble.includes("unset PI_CODING_AGENT_DIR"));
+    assert.ok(built.scriptPreamble.includes("unset PI_CODING_AGENT_SESSION_DIR"));
+    assert.equal(built.sessionFile, sessionFile);
   });
 
   it("builds Claude, Codex, OpenCode, Grok, and custom generic harness commands", () => {

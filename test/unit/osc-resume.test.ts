@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { getRexAgentsConfigDir } from "../../src/core/config.ts";
+import { DEFAULT_CHILD_ENTRY_PATH } from "../../src/extension/index.ts";
 import {
   formatOsc7577Clear,
   formatOsc7577Report,
@@ -61,9 +65,20 @@ describe("OSC 7577 formatting, child policy & Lua trust helper", () => {
     assert.equal(shouldUnsetOsc7577ForChild({ worktree: true, persistent: false, resumeWorktrees: false }), true);
   });
 
-  it("generates Rex init.lua resume trust snippet", () => {
-    const lua = formatRexResumeTrustLua({ agentDir: "/tmp/a", sessionDir: "/tmp/s" });
-    assert.ok(lua.includes('trust_pi("plain", "--session", id)'));
-    assert.ok(lua.includes('trust_pi("custom_dir", "--agent-dir", "/tmp/a"'));
+  it("trusts the worktree pi resume command", () => {
+    const childEntry = fileURLToPath(new URL("../../src/extension/child.ts", import.meta.url));
+    assert.equal(childEntry, DEFAULT_CHILD_ENTRY_PATH);
+    const worktrees = join(getRexAgentsConfigDir(), "worktrees");
+    const lua = formatRexResumeTrustLua();
+    assert.equal(lua.includes("rex.match.any"), false);
+    assert.equal(lua.includes('trust_pi("plain"'), false);
+    assert.equal(lua.includes("--session-dir"), false);
+    assert.ok(lua.includes("rex.match.uuid"));
+    assert.ok(lua.includes(JSON.stringify(childEntry)));
+    assert.ok(lua.includes(JSON.stringify(worktrees)));
+    assert.ok(lua.includes('["--tools"] = { "keep", values = 1 }'));
+    assert.ok(lua.includes('["--append-system-prompt"] = { "keep", values = 1 }'));
+    assert.ok(lua.includes('["--system-prompt"] = { "keep", values = 1 }'));
+    assert.match(lua, /command = \{ "pi", "--session", rex\.match\.uuid, "-e", /);
   });
 });
