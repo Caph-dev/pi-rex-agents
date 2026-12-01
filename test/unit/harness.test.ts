@@ -162,6 +162,47 @@ describe("Harness drivers & launch script env hygiene", () => {
     assert.equal(seen.PATH, parentPath);
   });
 
+  it("keeps the screen tail when pi fails with no session summary", async () => {
+    const driver = getHarnessDriver("pi");
+    assert.ok(driver.extractResult);
+    const extractResult = driver.extractResult.bind(driver);
+
+    const sessionFile = join(tempDir, "ok.jsonl");
+    writeFileSync(
+      sessionFile,
+      `${JSON.stringify({
+        type: "message",
+        message: { role: "assistant", content: "auth looks fine" },
+      })}\n`,
+    );
+    let reads = 0;
+    const succeeded = await extractResult({
+      id: "run1",
+      name: "Scout Auth",
+      sessionFile,
+      completionResult: { reason: "done", exitCode: 0 },
+      readScreen: async () => {
+        reads += 1;
+        return "screen should stay unread";
+      },
+    });
+    assert.equal(succeeded?.summary, "auth looks fine");
+    assert.equal(reads, 0);
+
+    const emptySession = join(tempDir, "empty.jsonl");
+    writeFileSync(emptySession, "");
+    const failed = await extractResult({
+      id: "run1",
+      name: "Scout Auth",
+      sessionFile: emptySession,
+      completionResult: { reason: "error", exitCode: 127 },
+      readScreen: async () => "pi: command not found\n__REX_AGENT_DONE_127__\n",
+    });
+    assert.ok(failed);
+    assert.equal(failed.summary.includes("command not found"), true);
+    assert.equal(failed.summary.includes("__REX_AGENT_DONE_127__"), false);
+  });
+
   it("builds Claude, Codex, OpenCode, Grok, and custom generic harness commands", () => {
     const claude = getHarnessDriver("claude").buildCommand(baseContext({ resumeSessionId: "c-sess-1" }));
     assert.ok(claude.command.includes("claude --model claude-sonnet-4-6 --resume c-sess-1 -p"));
