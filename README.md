@@ -38,6 +38,8 @@ Child Pi processes export `PI_PROGRAM_STATUS=1`, so Rex program status updates. 
 
 Start Pi inside Rex so `REX_BLOCK` is set. If Pi is not attached to a Rex block, set `rex.allowOutsideRex` to `true`. Launching a child still requires the Rex server.
 
+The launch script exports the parent process PATH into the child block, then runs `pi`. When the `pi` you want is not the first `pi` on that PATH, set `PI_BIN` to an absolute path.
+
 ## Install from npm
 
 Install the package for later Pi sessions:

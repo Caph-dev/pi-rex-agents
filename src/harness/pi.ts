@@ -181,12 +181,21 @@ export class PiHarnessDriver implements HarnessDriver {
     };
   }
 
-  extractResult(context: SubagentResultContext): HarnessResult | null {
+  async extractResult(context: SubagentResultContext): Promise<HarnessResult | null> {
     if (context.completionResult.summary) {
       return { summary: context.completionResult.summary };
     }
     const last = findLastAssistantMessage(context.sessionFile);
     if (last) return { summary: last };
+    const failed = context.completionResult.reason === "error" || context.completionResult.exitCode !== 0;
+    if (!failed) return null;
+    try {
+      const raw = await context.readScreen(120);
+      const cleaned = raw.replace(/__REX_AGENT_DONE_\d+__/g, "").trim();
+      if (cleaned) return { summary: cleaned };
+    } catch {
+      // ignore read error
+    }
     return null;
   }
 }

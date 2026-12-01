@@ -85,14 +85,13 @@ export function writeChildLaunchScript(input: {
   mkdirSync(dirname(input.scriptPath), { recursive: true });
   const lines = [
     "#!/bin/bash",
-    input.scriptPreamble,
     'for rex_key in ${!PI_REX_AGENT_@} ${!PI_SUBAGENT_@} ${!HERDR_@}; do unset "$rex_key"; done',
     "unset PI_DENY_TOOLS",
   ];
   if (input.unsetOsc7577) {
     lines.push("unset OSC7577_TOKEN");
   }
-  lines.push(input.command, "");
+  lines.push(input.scriptPreamble, `export PATH=${shellQuote(process.env.PATH ?? "")}`, input.command, "");
   writeFileSync(input.scriptPath, lines.join("\n"), { mode: 0o600 });
 }
 
