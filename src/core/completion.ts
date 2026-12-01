@@ -112,12 +112,42 @@ export function consumeExitSidecar(sessionFile: string | undefined): CompletionR
 export function readActivitySnapshot(activityFile: string | undefined): ActivitySnapshot | null {
   if (!activityFile || !existsSync(activityFile)) return null;
   try {
-    const parsed = JSON.parse(readFileSync(activityFile, "utf8")) as Partial<ActivitySnapshot>;
+    const parsed = JSON.parse(readFileSync(activityFile, "utf8")) as {
+      ts?: unknown;
+      runningChildId?: unknown;
+      state?: unknown;
+      toolName?: unknown;
+      turnCount?: unknown;
+    };
     if (typeof parsed.ts !== "number" || typeof parsed.state !== "string") return null;
-    return parsed as ActivitySnapshot;
+    const state = normalizeActivityState(parsed.state, parsed.toolName);
+    if (!state) return null;
+    return {
+      ts: parsed.ts,
+      state,
+      ...(typeof parsed.runningChildId === "string" ? { runningChildId: parsed.runningChildId } : {}),
+      ...(typeof parsed.toolName === "string" ? { toolName: parsed.toolName } : {}),
+      ...(typeof parsed.turnCount === "number" ? { turnCount: parsed.turnCount } : {}),
+    };
   } catch {
     return null;
   }
+}
+
+function normalizeActivityState(state: string, toolName: unknown): ActivitySnapshot["state"] | null {
+  if (state === "waiting") return toolName === "grandchildren" ? "waiting-child" : "waiting-user";
+  if (
+    state === "starting" ||
+    state === "active" ||
+    state === "waiting-user" ||
+    state === "waiting-child" ||
+    state === "interrupted" ||
+    state === "done" ||
+    state === "error"
+  ) {
+    return state;
+  }
+  return null;
 }
 
 export function writeActivitySnapshotAtomic(activityFile: string, snapshot: ActivitySnapshot): void {

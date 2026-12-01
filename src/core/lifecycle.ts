@@ -4,7 +4,8 @@ export type SubagentProjectedLabel =
   | "starting"
   | "active"
   | "blocked"
-  | "waiting"
+  | "waiting for you"
+  | "waiting on child"
   | "interrupted"
   | "stalled"
   | "running"
@@ -18,7 +19,7 @@ export type SubagentProjectedLabel =
 export interface ActivitySnapshot {
   ts: number;
   runningChildId?: string;
-  state: "starting" | "active" | "waiting" | "interrupted" | "done" | "error";
+  state: "starting" | "active" | "waiting-user" | "waiting-child" | "interrupted" | "done" | "error";
   toolName?: string;
   turnCount?: number;
 }
@@ -268,9 +269,18 @@ export function projectLifecycle(lc: SubagentLifecycle, now = Date.now()): Lifec
         stateDurationMs,
       };
     }
-    if (lc.lastActivity.state === "waiting") {
+    if (lc.lastActivity.state === "waiting-child") {
       return {
-        label: "waiting",
+        label: "waiting on child",
+        isActive: true,
+        isTerminal: false,
+        elapsedMs,
+        stateDurationMs,
+      };
+    }
+    if (lc.lastActivity.state === "waiting-user") {
+      return {
+        label: "waiting for you",
         isActive: false,
         isTerminal: false,
         elapsedMs,
@@ -300,7 +310,7 @@ export function projectLifecycle(lc: SubagentLifecycle, now = Date.now()): Lifec
     }
     if (lc.lastPane.agentStatus === "idle") {
       return {
-        label: "waiting",
+        label: "waiting for you",
         isActive: false,
         isTerminal: false,
         elapsedMs,

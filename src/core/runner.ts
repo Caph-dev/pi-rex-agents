@@ -1302,7 +1302,7 @@ function syncChildOscStatus(tracker: RexOscStatusTracker | undefined, running: R
       title: running.name,
       msg: proj.detail || "Waiting on user",
     });
-  } else if (proj.label === "waiting" || proj.label === "interrupted") {
+  } else if (proj.label === "waiting for you" || proj.label === "interrupted") {
     tracker.reportChild(running.id, {
       state: "idle",
       title: running.name,

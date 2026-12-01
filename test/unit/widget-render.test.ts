@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { createLifecycle, markInterruptRequested, observeActivity } from "../../src/core/lifecycle.ts";
+import { createLifecycle, markInterruptRequested, observeActivity, observeBlockInspection } from "../../src/core/lifecycle.ts";
 import { INITIAL_IDLE_REMINDER, type AgentMode } from "../../src/core/mode.ts";
 import type { RunningSubagent } from "../../src/core/runner.ts";
 import { createRexAgentsExtension } from "../../src/extension/index.ts";
@@ -87,6 +87,32 @@ describe("Widget width invariants, amber border & tool/command registration", ()
       }
       assert.ok(lines[0].includes("2 active · 1 open"));
       assert.equal(lines.some((line) => line.includes("Finish with /rex-done. The result returns to the parent.")), width >= 80);
+    }
+  });
+
+  it("shows waiting for you and waiting on child as different labels", () => {
+    const user = makeRun("user", "planner", false, "interactive");
+    let userLife = createLifecycle(1_000);
+    userLife = observeBlockInspection(
+      userLife,
+      { kind: "present", observedAt: 2_000, alive: true, ended: false, agentStatus: "idle" },
+      2_000,
+    ).lifecycle;
+    user.lifecycle = userLife;
+
+    const child = makeRun("child", "worker", false);
+    child.lifecycle = observeActivity(
+      createLifecycle(1_000),
+      { ts: 2_000, state: "waiting-child", toolName: "grandchildren" },
+      2_000,
+    );
+
+    const lines = renderSubagentWidgetLines([user, child], 80, mockTheme, 5_000);
+    const text = lines.join("\n");
+    assert.equal(text.includes("waiting for you"), true);
+    assert.equal(text.includes("waiting on child"), true);
+    for (const line of lines) {
+      assert.ok(visibleWidth(line) <= 80);
     }
   });
 

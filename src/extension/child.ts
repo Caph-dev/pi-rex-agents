@@ -306,14 +306,14 @@ export default function (pi: ExtensionAPI) {
 
     // Wait if this subagent launched non-persistent grandchildren that are still running
     if (hasActiveNonPersistentChildren()) {
-      emitActivity("waiting", "grandchildren", true);
+      emitActivity("waiting-child", "grandchildren", true);
       return;
     }
 
     const err = findLatestAssistantError(lastMessages);
 
     if (persistent) {
-      emitActivity("waiting", undefined, true);
+      emitActivity("waiting-user", undefined, true);
       if (outboxFile) {
         outboxSeq += 1;
         const summary = err
@@ -331,7 +331,7 @@ export default function (pi: ExtensionAPI) {
     }
 
     if (!autoExit) {
-      emitActivity("waiting", undefined, true);
+      emitActivity("waiting-user", undefined, true);
       return;
     }
 
@@ -390,7 +390,7 @@ export default function (pi: ExtensionAPI) {
     const summary = options.summary?.trim() || (sessionFile ? findLastAssistantMessage(sessionFile) : null) || "";
     if (persistent && outboxFile) {
       explicitlyCompleted = true;
-      emitActivity("waiting", undefined, true);
+      emitActivity("waiting-user", undefined, true);
       outboxSeq += 1;
       appendPersistentOutbox(outboxFile, {
         seq: outboxSeq,
@@ -477,7 +477,7 @@ export default function (pi: ExtensionAPI) {
       explicitlyCompleted = true;
 
       if (persistent && outboxFile) {
-        emitActivity("waiting", "ping", true);
+        emitActivity("waiting-user", "ping", true);
         outboxSeq += 1;
         appendPersistentOutbox(outboxFile, {
           seq: outboxSeq,
