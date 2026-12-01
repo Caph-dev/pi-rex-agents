@@ -10,6 +10,7 @@ import {
 } from "../core/completion.ts";
 import { oneLine } from "../core/host-text.ts";
 import type { ActivitySnapshot } from "../core/lifecycle.ts";
+import { INTERACTIVE_FINISH_LINE, isAgentMode } from "../core/mode.ts";
 import {
   appendPersistentNotice,
   appendPersistentOutbox,
@@ -84,7 +85,7 @@ export function worktreeSeededTask(branch: readonly SeededEntry[]): string | nul
 }
 
 function submitSeededWorktreeTask(pi: ExtensionAPI, ctx: ExtensionContext): void {
-  if (process.env.PI_REX_AGENT_WORKTREE !== "1") return;
+  if (process.env.PI_REX_AGENT_WORKTREE !== "1" && process.env.PI_REX_AGENT_SEEDED_PROMPT !== "1") return;
   const branch = ctx.sessionManager.getBranch();
   const text = worktreeSeededTask(branch);
   if (!text) return;
@@ -134,6 +135,8 @@ export default function (pi: ExtensionAPI) {
   const defaultCloseOnDone = process.env.PI_REX_AGENT_CLOSE_ON_DONE !== "0";
   const acceptCmd = process.env.PI_REX_AGENT_ACCEPT_CMD?.trim() || "";
   const persistent = process.env.PI_REX_AGENT_PERSISTENT === "1";
+  const rawMode = process.env.PI_REX_AGENT_MODE?.trim();
+  const childMode = isAgentMode(rawMode) ? rawMode : persistent ? "specialist" : autoExit ? "task" : "interactive";
   const notifyEnabled = process.env.PI_REX_AGENT_NOTIFY === "1";
   const inboxFile = process.env.PI_REX_AGENT_INBOX_FILE?.trim() || "";
   const outboxFile = process.env.PI_REX_AGENT_OUTBOX_FILE?.trim() || "";
@@ -178,6 +181,7 @@ export default function (pi: ExtensionAPI) {
     ctx.ui.setWidget("rex-agent-tools", (_tui, theme) => {
       const box = new Box(1, 0, (text) => theme.bg("toolSuccessBg", text));
       const tag = theme.bold(theme.fg("accent", `[${subagentAgent || subagentName}]`));
+      const finish = childMode === "interactive" ? `\n${INTERACTIVE_FINISH_LINE}` : "";
       if (expanded) {
         const header = `${tag}${theme.fg("dim", ` — ${availableTools.length} available`)}${theme.fg("muted", "  (Ctrl+J to collapse)")}`;
         const list = availableTools.map((t) => theme.fg("dim", t)).join(theme.fg("muted", ", "));
@@ -185,7 +189,7 @@ export default function (pi: ExtensionAPI) {
           deniedList.length > 0
             ? `\n${theme.fg("muted", "denied: ")}${deniedList.map((t) => theme.fg("error", t)).join(theme.fg("muted", ", "))}`
             : "";
-        box.addChild(new Text(`${header}\n${list}${deniedLine}`, 0, 0));
+        box.addChild(new Text(`${header}\n${list}${deniedLine}${finish}`, 0, 0));
       } else {
         const deniedPart =
           deniedList.length > 0
@@ -193,7 +197,7 @@ export default function (pi: ExtensionAPI) {
             : "";
         box.addChild(
           new Text(
-            `${tag}${theme.fg("dim", ` — ${availableTools.length} tools`)}${deniedPart}${theme.fg("muted", "  (Ctrl+J)")}`,
+            `${tag}${theme.fg("dim", ` — ${availableTools.length} tools`)}${deniedPart}${theme.fg("muted", "  (Ctrl+J)")}${finish}`,
             0,
             0,
           ),
@@ -360,6 +364,66 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
+  async function finishRexAgent(options: {
+    summary?: string;
+    close?: boolean;
+    cwd: string;
+    shutdown: () => void;
+  }): Promise<{ text: string; isError: boolean }> {
+    if (!subagentId && !sessionFile) {
+      return {
+        text: "Error: rex_agent_done is only available inside a Rex subagent session.",
+        isError: true,
+      };
+    }
+
+    if (acceptCmd) {
+      const check = await runAcceptCommand(acceptCmd, options.cwd, { timeoutMs: 120_000 });
+      if (check.exitCode !== 0 || check.timedOut || check.error) {
+        return {
+          text: `Cannot complete yet: accept check \`${acceptCmd}\` failed (exit=${check.exitCode ?? "null"}).\n${check.output || check.error || ""}`,
+          isError: true,
+        };
+      }
+    }
+
+    const summary = options.summary?.trim() || (sessionFile ? findLastAssistantMessage(sessionFile) : null) || "";
+    if (persistent && outboxFile) {
+      explicitlyCompleted = true;
+      emitActivity("waiting", undefined, true);
+      outboxSeq += 1;
+      appendPersistentOutbox(outboxFile, {
+        seq: outboxSeq,
+        taskId: currentTaskId,
+        type: "done",
+        summary,
+        ts: Date.now(),
+      });
+      return { text: "Task result sent to parent. Persistent specialist remains open.", isError: false };
+    }
+
+    const close = options.close ?? defaultCloseOnDone;
+    const keepOpen = !close;
+    explicitlyCompleted = true;
+    emitActivity("done", undefined, true);
+    if (sessionFile) {
+      writeExitSidecarAtomic(sessionFile, {
+        type: "done",
+        keepOpen,
+        ...(summary ? { summary } : {}),
+      });
+    }
+    if (!keepOpen) {
+      setTimeout(() => options.shutdown(), 50).unref?.();
+    }
+    return {
+      text: keepOpen
+        ? "Completed and notified parent (pane kept open for follow-up)."
+        : "Completed and notified parent; shutting down subagent session.",
+      isError: false,
+    };
+  }
+
   // Child tool 1: rex_agent_done
   pi.registerTool({
     name: "rex_agent_done",
@@ -368,73 +432,29 @@ export default function (pi: ExtensionAPI) {
       "Mark this Rex subagent task complete and return your result to the parent session.",
     parameters: DoneParams,
     async execute(_id, params: Static<typeof DoneParams>, _signal, _onUpdate, ctx) {
-      if (!subagentId && !sessionFile) {
-        return {
-          content: [{ type: "text", text: "Error: rex_agent_done is only available inside a Rex subagent session." }],
-          details: undefined,
-          isError: true,
-        };
-      }
-
-      if (acceptCmd) {
-        const check = await runAcceptCommand(acceptCmd, ctx.cwd, { timeoutMs: 120_000 });
-        if (check.exitCode !== 0 || check.timedOut || check.error) {
-          return {
-            content: [
-              {
-                type: "text",
-                text: `Cannot complete yet: accept check \`${acceptCmd}\` failed (exit=${check.exitCode ?? "null"}).\n${check.output || check.error || ""}`,
-              },
-            ],
-            details: undefined,
-            isError: true,
-          };
-        }
-      }
-
-      const summary = params.summary?.trim() || (sessionFile ? findLastAssistantMessage(sessionFile) : null) || "";
-      if (persistent && outboxFile) {
-        explicitlyCompleted = true;
-        emitActivity("waiting", undefined, true);
-        outboxSeq += 1;
-        appendPersistentOutbox(outboxFile, {
-          seq: outboxSeq,
-          taskId: currentTaskId,
-          type: "done",
-          summary,
-          ts: Date.now(),
-        });
-        return {
-          content: [{ type: "text", text: "Task result sent to parent. Persistent specialist remains open." }],
-          details: undefined,
-        };
-      }
-
-      const close = params.close ?? defaultCloseOnDone;
-      const keepOpen = !close;
-      explicitlyCompleted = true;
-      emitActivity("done", undefined, true);
-      if (sessionFile) {
-        writeExitSidecarAtomic(sessionFile, {
-          type: "done",
-          keepOpen,
-          ...(summary ? { summary } : {}),
-        });
-      }
-      if (!keepOpen) {
-        setTimeout(() => ctx.shutdown(), 50).unref?.();
-      }
+      const result = await finishRexAgent({
+        summary: params.summary,
+        close: params.close,
+        cwd: ctx.cwd,
+        shutdown: () => ctx.shutdown(),
+      });
       return {
-        content: [
-          {
-            type: "text",
-            text: keepOpen
-              ? "Completed and notified parent (pane kept open for follow-up)."
-              : "Completed and notified parent; shutting down subagent session.",
-          },
-        ],
+        content: [{ type: "text", text: result.text }],
         details: undefined,
+        ...(result.isError ? { isError: true } : {}),
       };
+    },
+  });
+
+  pi.registerCommand("rex-done", {
+    description: "Finish this Rex child and return the result to the parent",
+    handler: async (args, ctx) => {
+      const result = await finishRexAgent({
+        summary: args.trim() || undefined,
+        cwd: ctx.cwd,
+        shutdown: () => ctx.shutdown(),
+      });
+      ctx.ui.notify(result.text, result.isError ? "error" : "info");
     },
   });
 

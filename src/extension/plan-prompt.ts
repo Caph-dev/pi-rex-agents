@@ -13,7 +13,7 @@ export function buildRexPlanPrompt(goal: string): string {
 export function buildRexIteratePrompt(task: string): string {
   return [
     "Delegate this quick, focused iteration to a forked interactive Rex subagent:",
-    `Call \`rex_agent({ name: "iterate", fork: true, interactive: true, task: ${JSON.stringify(task)} })\`.`,
+    `Call \`rex_agent({ name: "iterate", fork: true, mode: "interactive", task: ${JSON.stringify(task)} })\`.`,
     "Do not poll; wait for the completion result and summarize what changed.",
   ].join("\n");
 }

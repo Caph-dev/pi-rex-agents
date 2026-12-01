@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { shellQuote } from "../../src/core/host-text.ts";
-import { defaultSessionDir } from "../../src/core/session.ts";
+import { defaultSessionDir, seedChildSessionFile } from "../../src/core/session.ts";
 import { worktreeSeededTask } from "../../src/extension/child.ts";
 import { getHarnessDriver } from "../../src/harness/registry.ts";
 import type { SubagentLaunchContext } from "../../src/harness/types.ts";
@@ -53,6 +53,7 @@ describe("Harness drivers & launch script env hygiene", () => {
       sessionDir: tempDir,
       subagentSessionFile: join(tempDir, "child.jsonl"),
       effectiveCwd: tempDir,
+      mode: "task",
       effectiveAutoExit: true,
       effectiveInteractive: false,
       closeOnDone: true,
@@ -360,6 +361,11 @@ describe("Harness drivers & launch script env hygiene", () => {
         task: "Continue in the worktree",
         parentSessionFile: parent,
         sessionMode: "fork",
+        mode: "interactive",
+        modeHint: "Finish with /rex-done. The result returns to the parent.",
+        acceptCommand: "npm test",
+        effectiveAutoExit: false,
+        effectiveInteractive: true,
       }),
     );
     const tokens = piTokens(built.command);
@@ -369,17 +375,77 @@ describe("Harness drivers & launch script env hygiene", () => {
     const lines = readFileSync(sessionFile, "utf8")
       .split("\n")
       .filter((line) => line.length > 0)
-      .map((line) => JSON.parse(line) as { type?: string; id?: string; parentSession?: string; message?: { content?: unknown } });
+      .map((line) => JSON.parse(line) as { type?: string; id?: string; parentSession?: string; message?: { role?: string; content?: unknown } });
     assert.equal(lines[0]?.type, "session");
     assert.equal(lines[0]?.id, sessionId);
     assert.equal(lines[0]?.parentSession, parent);
     assert.equal(lines.some((line) => line.id === "parentmsg"), true);
-    const text = lines
-      .filter((line) => line.type === "message")
-      .map((line) => JSON.stringify(line.message?.content))
-      .join("\n");
-    assert.ok(text.includes("old prompt"));
-    assert.ok(text.includes("Continue in the worktree"));
+    const users = lines.filter((line) => line.type === "message" && line.message?.role === "user");
+    assert.equal(users.length, 3);
+    const text = users.map((line) => JSON.stringify(line.message?.content));
+    assert.ok(text[0]?.includes("old prompt"));
+    assert.ok(text[1]?.includes("Continue in the worktree"));
+    assert.equal(text[1]?.includes("/rex-done"), false);
+    assert.ok(text[2]?.includes("Finish with /rex-done. The result returns to the parent."));
+    assert.ok(text[2]?.includes("Before finishing, verify your work passes: `npm test`."));
+    assert.equal(built.command.includes("-e"), false);
+    assert.equal(built.command.includes("--tools"), false);
+    assert.equal(built.command.includes("--model"), false);
+    assert.equal(built.command.includes("--thinking"), false);
+    assert.equal(built.command.includes("--system-prompt"), false);
+    assert.equal(built.command.includes("--append-system-prompt"), false);
+    assert.equal(built.command.includes("/rex-done"), false);
+    assert.equal(built.command.includes("npm test"), false);
+  });
+
+  it("puts a non-worktree fork hint in the session instead of the process argv", () => {
+    const parent = join(tempDir, "parent.jsonl");
+    const child = join(tempDir, "child.jsonl");
+    writeFileSync(
+      parent,
+      `${JSON.stringify({ type: "session", version: 3, id: "parent-session", cwd: "/old" })}\n${JSON.stringify({
+        type: "message",
+        id: "parentmsg",
+        parentId: null,
+        message: { role: "user", content: "old prompt" },
+      })}\n`,
+    );
+    seedChildSessionFile({
+      childSessionFile: child,
+      sessionMode: "fork",
+      parentSessionFile: parent,
+      cwd: tempDir,
+    });
+    const driver = getHarnessDriver("pi");
+    const built = driver.buildCommand(
+      baseContext({
+        taskDelivery: "direct",
+        sessionMode: "fork",
+        parentSessionFile: parent,
+        subagentSessionFile: child,
+        task: "Continue here",
+        mode: "interactive",
+        modeHint: "Finish with /rex-done. The result returns to the parent.",
+        acceptCommand: "npm test",
+        effectiveAutoExit: false,
+        effectiveInteractive: true,
+      }),
+    );
+    assert.equal(built.command.includes("Continue here"), false);
+    assert.equal(built.command.includes("/rex-done"), false);
+    assert.equal(built.command.includes("npm test"), false);
+    assert.ok(built.scriptPreamble.includes("export PI_REX_AGENT_SEEDED_PROMPT=1"));
+    assert.ok(built.scriptPreamble.includes("export PI_REX_AGENT_MODE=interactive"));
+    const users = readFileSync(child, "utf8")
+      .split("\n")
+      .filter((line) => line.length > 0)
+      .map((line) => JSON.parse(line) as { type?: string; id?: string; message?: { role?: string; content?: unknown } })
+      .filter((line) => line.type === "message" && line.message?.role === "user");
+    assert.equal(users.length, 3);
+    assert.equal(users[0]?.id, "parentmsg");
+    assert.ok(JSON.stringify(users[1]?.message?.content).includes("Continue here"));
+    assert.ok(JSON.stringify(users[2]?.message?.content).includes("Finish with /rex-done."));
+    assert.ok(JSON.stringify(users[2]?.message?.content).includes("`npm test`"));
   });
 
   it("builds Claude, Codex, OpenCode, Grok, and custom generic harness commands", () => {

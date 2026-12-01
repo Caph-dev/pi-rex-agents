@@ -81,11 +81,21 @@ const RexAgentParams = Type.Object({
   fork: Type.Optional(
     Type.Boolean({ description: "Force full-context fork (true) or standalone (false)." }),
   ),
+  mode: Type.Optional(
+    Type.Union([Type.Literal("task"), Type.Literal("interactive"), Type.Literal("specialist")], {
+      description:
+        'Child lifetime. "task" exits and returns the result (default). "interactive" stays open until /rex-done. "specialist" stays open for rex_agent_send.',
+    }),
+  ),
   interactive: Type.Optional(
-    Type.Boolean({ description: "True suppresses parent stall/recovery pings (defaults to !auto-exit)." }),
+    Type.Boolean({
+      description: 'Deprecated. Use mode "interactive". When mode is omitted, true keeps the child open.',
+    }),
   ),
   persistent: Type.Optional(
-    Type.Boolean({ description: "Keep this specialist session alive across sequential rex_agent_send tasks." }),
+    Type.Boolean({
+      description: 'Deprecated. Use mode "specialist" to keep the child open for rex_agent_send.',
+    }),
   ),
   notify: Type.Optional(
     Type.Boolean({ description: "When persistent=true, allow rex_agent_notify updates between tasks." }),
@@ -243,6 +253,7 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
         if (res.worktreePath) {
           lines.push(`worktree=${res.worktreePath} (branch=${res.worktreeBranch})`);
         }
+        if (res.deprecation) lines.push(res.deprecation);
         return {
           content: [{ type: "text", text: lines.join("\n") }],
           details: res,

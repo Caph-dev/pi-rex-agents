@@ -197,6 +197,7 @@
     "tools",
     "cwd",
     "fork",
+    "mode",
     "interactive",
     "persistent",
     "notify",

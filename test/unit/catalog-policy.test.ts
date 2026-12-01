@@ -9,8 +9,6 @@ import {
   discoverVisibleAgents,
   loadAgentDefinition,
   resolveDenyTools,
-  resolveEffectiveAutoExit,
-  resolveEffectiveInteractive,
 } from "../../src/core/catalog.ts";
 import {
   allocateChildSessionFile,
@@ -99,21 +97,6 @@ describe("Catalog precedence, legacy alias mapping & session launch policy", () 
     assert.equal(deniedAliases.has("rex_agent_resume"), true);
     assert.equal(deniedAliases.has("rex_worktree_remove"), true);
     assert.equal(deniedAliases.has("custom_tool"), true);
-
-    assert.equal(
-      resolveEffectiveInteractive({
-        agentDefs: { autoExit: true },
-        effectiveAutoExit: resolveEffectiveAutoExit({ agentDefs: { autoExit: true } }),
-      }),
-      false,
-    );
-    assert.equal(
-      resolveEffectiveInteractive({
-        agentDefs: { autoExit: false },
-        effectiveAutoExit: false,
-      }),
-      true,
-    );
   });
 
   it("round-trips launch policy sidecar and fails closed when missing or corrupted", () => {

@@ -7,12 +7,10 @@ import type { RexOscStatusTracker } from "../rex/osc-status.ts";
 import { RexSurfaceProvider } from "../rex/surface.ts";
 import { getHarnessDriver } from "../harness/registry.ts";
 import type { SubagentLaunchContext } from "../harness/types.ts";
-import { formatAcceptLine, verifyAcceptInParent, type AcceptResult, type AcceptSpec } from "./accept.ts";
+import { acceptHintText, formatAcceptLine, verifyAcceptInParent, type AcceptResult, type AcceptSpec } from "./accept.ts";
 import {
   loadAgentDefinition,
   resolveDenyTools,
-  resolveEffectiveAutoExit,
-  resolveEffectiveInteractive,
   resolveEffectiveSessionMode,
   type AgentDefinition,
 } from "./catalog.ts";
@@ -27,6 +25,15 @@ import {
   type ThinkingLevel,
 } from "./config.ts";
 import { encodeHostValue, sanitizeReportBody, shellQuote, slugifyName } from "./host-text.ts";
+import {
+  INITIAL_IDLE_REMINDER,
+  interactiveIdleReminder,
+  modeBehavior,
+  resolveAgentMode,
+  stepIdleReminder,
+  type AgentMode,
+  type IdleReminderState,
+} from "./mode.ts";
 import {
   createLifecycle,
   markCancelRequested,
@@ -130,10 +137,12 @@ export interface RunningSubagent {
   artifactDir: string;
   sentinelFile: string;
   activityFile?: string;
+  mode: AgentMode;
   interactive: boolean;
   autoExit: boolean;
   closeOnDone: boolean;
   persistent: boolean;
+  idleReminder: IdleReminderState;
   notify: boolean;
   accept?: AcceptSpec;
   worktree?: ManagedWorktreeRecord;
@@ -189,6 +198,7 @@ export interface SubagentLaunchInput {
   tools?: string;
   cwd?: string;
   fork?: boolean;
+  mode?: AgentMode;
   interactive?: boolean;
   persistent?: boolean;
   notify?: boolean;
@@ -370,31 +380,36 @@ export interface RunnerDependencies {
 
 function buildRoleAndHints(options: {
   identity: string | null;
-  effectiveAutoExit: boolean;
-  persistent: boolean;
+  mode: AgentMode;
   notify: boolean;
   accept?: AcceptSpec;
 }): { roleBlock: string; modeHint: string; summaryInstruction: string } {
   const roleBlock = options.identity ? options.identity : "";
   let modeHint: string;
-  if (options.persistent) {
-    modeHint =
-      "You are a persistent Rex specialist. Complete this task thoroughly, then wait at rest for the next task. " +
-      "Call rex_agent_ping({ message }) only if blocked on parent input." +
-      (options.notify ? " Use rex_agent_notify({ message }) for urgent background updates between tasks." : "");
-  } else if (options.effectiveAutoExit) {
-    modeHint =
-      "Complete your task autonomously. Your session will finalize automatically when your response settles. " +
-      "If you hit an unrecoverable blocker requiring parent guidance, call rex_agent_ping({ message }).";
-  } else {
-    modeHint =
-      "Collaborate with the user if needed, then call rex_agent_done({ summary }) when finished " +
-      "(or rex_agent_ping({ message }) if blocked on parent input).";
+  switch (options.mode) {
+    case "specialist":
+      modeHint =
+        "You are a persistent Rex specialist. Complete this task thoroughly, then wait at rest for the next task. " +
+        "Call rex_agent_ping({ message }) only if blocked on parent input." +
+        (options.notify ? " Use rex_agent_notify({ message }) for urgent background updates between tasks." : "");
+      break;
+    case "task":
+      modeHint =
+        "Complete your task autonomously. Your session will finalize automatically when your response settles. " +
+        "If you hit an unrecoverable blocker requiring parent guidance, call rex_agent_ping({ message }).";
+      break;
+    case "interactive":
+      modeHint =
+        "Collaborate with the user if needed. Finish with /rex-done or rex_agent_done({ summary }). " +
+        "The result returns to the parent. Call rex_agent_ping({ message }) if blocked on parent input.";
+      break;
+    default: {
+      const unreachable: never = options.mode;
+      modeHint = unreachable;
+    }
   }
 
-  const acceptNote = options.accept?.run
-    ? `\n\nBefore finishing, verify your work passes: \`${options.accept.run}\`.`
-    : "";
+  const acceptNote = options.accept?.run ? `\n\n${acceptHintText(options.accept.run)}` : "";
 
   const summaryInstruction =
     `Provide a clear, concise final response summarizing concrete findings, modified files, and verification results.${acceptNote}`;
@@ -473,6 +488,7 @@ export async function launchSubagent(
   worktreePath?: string;
   worktreeBranch?: string;
   error?: string;
+  deprecation?: string;
 }> {
   const depth = getCurrentDepth();
   if (depth >= deps.config.spawning.maxDepth) {
@@ -482,20 +498,7 @@ export async function launchSubagent(
   }
 
   const name = input.name.trim() || "rex-agent";
-  const persistent = Boolean(input.persistent);
   const notify = Boolean(input.notify);
-
-  if (persistent) {
-    const activePersistent = [...deps.runtime.runningSubagents.values()].filter(
-      (r) => r.persistent && r.persistentState?.status !== "stopped" && r.persistentState?.status !== "crashed",
-    ).length;
-    if (activePersistent >= deps.config.persistent.maxAgents) {
-      throw new Error(
-        `Persistent specialist limit (${deps.config.persistent.maxAgents}) reached. Stop an existing specialist with rex_agent_stop first.`,
-      );
-    }
-  }
-
   const parentCwd = ctx.cwd;
   const agentDir = deps.agentDir ?? resolveAgentConfigDir();
   let agentDefs: AgentDefinition | null = null;
@@ -533,13 +536,28 @@ export async function launchSubagent(
     explicitFork: input.fork,
     agentDefs,
   });
-  const effectiveAutoExit = resolveEffectiveAutoExit({ persistent, agentDefs });
-  const effectiveInteractive = resolveEffectiveInteractive({
-    explicitInteractive: input.interactive,
-    agentDefs,
-    effectiveAutoExit,
-    persistent,
+  const resolvedMode = resolveAgentMode({
+    mode: input.mode,
+    persistent: input.persistent,
+    interactive: input.interactive,
+    roleAutoExit: agentDefs?.autoExit,
+    roleInteractive: agentDefs?.interactive,
   });
+  const behavior = modeBehavior(resolvedMode.mode);
+  const persistent = behavior.persistent;
+  const effectiveAutoExit = behavior.autoExit;
+  const effectiveInteractive = behavior.interactive;
+
+  if (persistent) {
+    const activePersistent = [...deps.runtime.runningSubagents.values()].filter(
+      (run) => run.persistent && run.persistentState?.status !== "stopped" && run.persistentState?.status !== "crashed",
+    ).length;
+    if (activePersistent >= deps.config.persistent.maxAgents) {
+      throw new Error(
+        `Persistent specialist limit (${deps.config.persistent.maxAgents}) reached. Stop an existing specialist with rex_agent_stop first.`,
+      );
+    }
+  }
   const closeOnDone = input.closeOnDone ?? deps.config.behavior.closeOnDone;
   const denySet = resolveDenyTools(agentDefs);
   const spawningDenied = agentDefs?.spawning === false;
@@ -595,8 +613,7 @@ export async function launchSubagent(
     sessionMode === "fork" || driver.id !== "pi" ? (driver.id === "pi" ? "direct" : "artifact") : "artifact";
   const hints = buildRoleAndHints({
     identity,
-    effectiveAutoExit,
-    persistent,
+    mode: resolvedMode.mode,
     notify,
     accept: acceptSpec,
   });
@@ -618,6 +635,7 @@ export async function launchSubagent(
     subagentSessionFile,
     effectiveCwd,
     localAgentDir: existsSync(localAgentDir) ? localAgentDir : undefined,
+    mode: resolvedMode.mode,
     effectiveAutoExit,
     effectiveInteractive,
     closeOnDone,
@@ -696,10 +714,12 @@ export async function launchSubagent(
     artifactDir,
     sentinelFile: built.sentinelFile,
     activityFile: built.activityFile,
+    mode: resolvedMode.mode,
     interactive: effectiveInteractive,
     autoExit: effectiveAutoExit,
     closeOnDone,
     persistent,
+    idleReminder: INITIAL_IDLE_REMINDER,
     notify,
     accept: acceptSpec,
     worktree: worktreeRecord,
@@ -758,6 +778,7 @@ export async function launchSubagent(
     ...(worktreeRecord
       ? { worktreePath: worktreeRecord.path, worktreeBranch: worktreeRecord.branch }
       : {}),
+    ...(resolvedMode.deprecation ? { deprecation: resolvedMode.deprecation } : {}),
   };
 }
 
@@ -798,6 +819,9 @@ async function monitorOrdinaryRun(
         syncChildOscStatus(deps.runtime.oscTracker, running);
         maybeNotifyStallAndHang(deps, running, res.stallTransition);
         deps.runtime.onWidgetChange?.();
+      },
+      onTick: () => {
+        maybeRemindInteractiveIdle(deps, running);
       },
     });
 
@@ -1031,8 +1055,7 @@ async function advanceFallbackAttempt(
   const identity = agentDefs ? (agentDefs.body ?? null) : (running.launchOptionsSnapshot.systemPrompt ?? null);
   const hints = buildRoleAndHints({
     identity,
-    effectiveAutoExit: running.autoExit,
-    persistent: false,
+    mode: running.mode,
     notify: false,
     accept: running.accept,
   });
@@ -1048,6 +1071,7 @@ async function advanceFallbackAttempt(
     sessionDir: dirname(newSession),
     subagentSessionFile: newSession,
     effectiveCwd: running.cwd,
+    mode: running.mode,
     effectiveAutoExit: running.autoExit,
     effectiveInteractive: running.interactive,
     closeOnDone: running.closeOnDone,
@@ -1091,6 +1115,7 @@ async function advanceFallbackAttempt(
   running.sentinelFile = built.sentinelFile;
   running.activityFile = built.activityFile;
   running.lifecycle = createLifecycle(Date.now());
+  running.idleReminder = INITIAL_IDLE_REMINDER;
   deps.runtime.onWidgetChange?.();
 
   void monitorOrdinaryRun(deps, running, agentDefs, cli, driver.extractResult?.bind(driver), agentDir);
@@ -1293,6 +1318,20 @@ function syncChildOscStatus(tracker: RexOscStatusTracker | undefined, running: R
       msg: proj.detail ? `${proj.label}: ${proj.detail}` : proj.label,
     });
   }
+}
+
+function maybeRemindInteractiveIdle(deps: RunnerDependencies, running: RunningSubagent, now = Date.now()): void {
+  if (running.mode !== "interactive") return;
+  const active = projectLifecycle(running.lifecycle, now).isActive;
+  const step = stepIdleReminder(running.idleReminder, active, now);
+  running.idleReminder = step.state;
+  if (!step.remind) return;
+  deliverCustomMessage(
+    deps.runtime,
+    REX_STATUS_MESSAGE_TYPE,
+    interactiveIdleReminder(encodeHostValue(running.name, 80), running.id),
+    { id: running.id, name: running.name, status: "idle-reminder" },
+  );
 }
 
 function maybeNotifyStallAndHang(
@@ -1536,6 +1575,8 @@ export async function resumeSubagent(
 
   const name = input.name?.trim() || "Resume";
   const autoExit = input.autoExit ?? true;
+  const resumeMode: AgentMode = autoExit ? "task" : "interactive";
+  const resumeBehavior = modeBehavior(resumeMode);
   const runId = randomUUID().slice(0, 8);
   const parentSessionDir = ctx.sessionManager.getSessionFile()
     ? dirname(ctx.sessionManager.getSessionFile()!)
@@ -1572,7 +1613,8 @@ export async function resumeSubagent(
     `export PI_REX_AGENT_ID=${shellQuote(runId)}`,
     `export PI_REX_AGENT_NAME=${shellQuote(name)}`,
     ...(policy.agent ? [`export PI_REX_AGENT_AGENT=${shellQuote(policy.agent)}`] : []),
-    ...(autoExit ? ["export PI_REX_AGENT_AUTO_EXIT=1"] : []),
+    `export PI_REX_AGENT_MODE=${shellQuote(resumeMode)}`,
+    ...(resumeBehavior.autoExit ? ["export PI_REX_AGENT_AUTO_EXIT=1"] : []),
     `export PI_REX_AGENT_CLOSE_ON_DONE=${deps.config.behavior.closeOnDone ? "1" : "0"}`,
     `export PI_REX_AGENT_DEPTH=${String(getCurrentDepth() + 1)}`,
     `export PI_REX_AGENT_SESSION=${shellQuote(sessionPath)}`,
@@ -1624,10 +1666,12 @@ export async function resumeSubagent(
     artifactDir,
     sentinelFile,
     activityFile,
-    interactive: !autoExit,
-    autoExit,
+    mode: resumeMode,
+    interactive: resumeBehavior.interactive,
+    autoExit: resumeBehavior.autoExit,
     closeOnDone: deps.config.behavior.closeOnDone,
-    persistent: false,
+    persistent: resumeBehavior.persistent,
+    idleReminder: INITIAL_IDLE_REMINDER,
     notify: false,
     plans: [plan],
     planIndex: 0,

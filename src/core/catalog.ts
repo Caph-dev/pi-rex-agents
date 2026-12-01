@@ -254,22 +254,3 @@ export function resolveEffectiveSessionMode(options: {
   return options.agentDefs?.sessionMode ?? "standalone";
 }
 
-export function resolveEffectiveAutoExit(options: {
-  persistent?: boolean;
-  agentDefs?: Pick<AgentDefinition, "autoExit"> | null;
-}): boolean {
-  if (options.persistent) return false;
-  return options.agentDefs?.autoExit === true;
-}
-
-export function resolveEffectiveInteractive(options: {
-  explicitInteractive?: boolean;
-  agentDefs?: Pick<AgentDefinition, "interactive" | "autoExit"> | null;
-  effectiveAutoExit: boolean;
-  persistent?: boolean;
-}): boolean {
-  if (options.explicitInteractive !== undefined) return options.explicitInteractive;
-  if (options.agentDefs?.interactive !== undefined) return options.agentDefs.interactive;
-  if (options.persistent) return false;
-  return !options.effectiveAutoExit;
-}

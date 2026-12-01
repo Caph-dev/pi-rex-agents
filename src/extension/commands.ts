@@ -76,10 +76,8 @@ export function registerRexCommands(options: {
           agent: roleName,
           task,
         });
-        ctx.ui.notify(
-          `Started Rex subagent "${res.name}" (${res.id}) using ${res.model} [${res.thinking}] in block ${res.blockId}.`,
-          "info",
-        );
+        const started = `Started Rex subagent "${res.name}" (${res.id}) using ${res.model} [${res.thinking}] in block ${res.blockId}.`;
+        ctx.ui.notify(res.deprecation ? `${started}\n${res.deprecation}` : started, "info");
       } catch (err) {
         ctx.ui.notify(
           `Failed to start "${roleName}": ${err instanceof Error ? err.message : String(err)}`,
@@ -151,7 +149,7 @@ export function registerRexCommands(options: {
           name: `wt-${branch}`,
           task,
           fork: true,
-          interactive: true,
+          mode: "interactive",
           worktree: { branch },
         });
         ctx.ui.notify(

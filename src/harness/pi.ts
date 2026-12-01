@@ -1,7 +1,13 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { acceptHintText } from "../core/accept.ts";
 import { shellQuote } from "../core/host-text.ts";
-import { findLastAssistantMessage, resolveArtifactFileName, writeWorktreePiSession } from "../core/session.ts";
+import {
+  appendSessionUserMessages,
+  findLastAssistantMessage,
+  resolveArtifactFileName,
+  writeWorktreePiSession,
+} from "../core/session.ts";
 import type {
   BuiltHarnessCommand,
   HarnessDriver,
@@ -30,6 +36,15 @@ export function buildSubagentToolAllowlist(
     allow.add("rex_agent_notify");
   }
   return [...allow].join(",");
+}
+
+function forkFollowUpText(modeHint: string | undefined, acceptCommand: string | undefined): string {
+  const parts: string[] = [];
+  const hint = modeHint?.trim() ?? "";
+  if (hint) parts.push(hint);
+  const accept = acceptCommand?.trim() ?? "";
+  if (accept) parts.push(acceptHintText(accept));
+  return parts.join("\n\n");
 }
 
 function worktreeUserText(context: SubagentLaunchContext): string {
@@ -111,6 +126,10 @@ export class PiHarnessDriver implements HarnessDriver {
     );
 
     const worktreeCwd = context.isWorktree ? realpathSync(resolve(context.effectiveCwd)) : undefined;
+    const forkHint =
+      context.sessionMode === "fork" && context.taskDelivery === "direct"
+        ? forkFollowUpText(context.modeHint, context.acceptCommand)
+        : "";
     const worktreeSession = worktreeCwd
       ? writeWorktreePiSession({
           cwd: worktreeCwd,
@@ -118,6 +137,7 @@ export class PiHarnessDriver implements HarnessDriver {
           modelId: context.runtimePlan.modelId,
           thinkingLevel: context.runtimePlan.thinking,
           taskText: worktreeUserText(context),
+          hintText: forkHint,
           sessionMode: context.sessionMode,
           parentSessionFile: context.parentSessionFile,
         })
@@ -179,6 +199,7 @@ export class PiHarnessDriver implements HarnessDriver {
     if (context.agent) {
       envLines.push(`export PI_REX_AGENT_AGENT=${shellQuote(context.agent)}`);
     }
+    envLines.push(`export PI_REX_AGENT_MODE=${shellQuote(context.mode)}`);
     if (context.effectiveAutoExit) {
       envLines.push("export PI_REX_AGENT_AUTO_EXIT=1");
     }
@@ -198,7 +219,10 @@ export class PiHarnessDriver implements HarnessDriver {
       if (context.initialTaskId) envLines.push(`export PI_REX_AGENT_INITIAL_TASK_ID=${shellQuote(context.initialTaskId)}`);
     }
 
-    if (!context.isWorktree) {
+    if (!context.isWorktree && context.sessionMode === "fork" && context.taskDelivery === "direct") {
+      appendSessionUserMessages(sessionFile, [worktreeUserText(context), forkHint]);
+      envLines.push("export PI_REX_AGENT_SEEDED_PROMPT=1");
+    } else if (!context.isWorktree) {
       const fullTask =
         context.taskDelivery === "direct"
           ? context.task

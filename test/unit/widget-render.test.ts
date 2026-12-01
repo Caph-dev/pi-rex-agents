@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { createLifecycle, markInterruptRequested, observeActivity } from "../../src/core/lifecycle.ts";
+import { INITIAL_IDLE_REMINDER, type AgentMode } from "../../src/core/mode.ts";
 import type { RunningSubagent } from "../../src/core/runner.ts";
 import { createRexAgentsExtension } from "../../src/extension/index.ts";
 import { buildWidgetHeaderLine, renderSubagentWidgetLines } from "../../src/extension/widget.ts";
@@ -22,7 +23,7 @@ const colorTagTheme = {
   bold: (text: string) => text,
 } as unknown as Theme;
 
-function makeRun(id: string, name: string, interrupted: boolean): RunningSubagent {
+function makeRun(id: string, name: string, interrupted: boolean, mode: AgentMode = "task"): RunningSubagent {
   let lc = createLifecycle(1_000);
   lc = observeActivity(lc, { ts: 2_000, state: "active", toolName: "bash" }, 2_000);
   if (interrupted) lc = markInterruptRequested(lc, 3_000);
@@ -41,10 +42,12 @@ function makeRun(id: string, name: string, interrupted: boolean): RunningSubagen
     sessionFile: "/tmp/s.jsonl",
     artifactDir: "/tmp",
     sentinelFile: "/tmp/s.done",
-    interactive: false,
-    autoExit: true,
+    mode,
+    interactive: mode === "interactive",
+    autoExit: mode === "task",
     closeOnDone: true,
-    persistent: false,
+    persistent: mode === "specialist",
+    idleReminder: INITIAL_IDLE_REMINDER,
     notify: false,
     plans: [{ model: "p/m", provider: "p", modelId: "m", thinking: "low", source: "explicit" }],
     planIndex: 0,
@@ -70,6 +73,7 @@ describe("Widget width invariants, amber border & tool/command registration", ()
     const runs = [
       makeRun("r1", "VeryLongSubagentNameForAuthenticationReconnaissance", false),
       makeRun("r2", "SecondWorker", true),
+      makeRun("r3", "Planner", false, "interactive"),
     ];
 
     for (const width of [40, 80, 120]) {
@@ -81,8 +85,21 @@ describe("Widget width invariants, amber border & tool/command registration", ()
           `Line exceeded width ${width}: (${visibleWidth(line)}) "${line}"`,
         );
       }
-      assert.ok(lines[0].includes("1 active · 1 open"));
+      assert.ok(lines[0].includes("2 active · 1 open"));
+      assert.equal(lines.some((line) => line.includes("Finish with /rex-done. The result returns to the parent.")), width >= 80);
     }
+  });
+
+  it("shows the finish line only for an interactive child", () => {
+    const interactive = renderSubagentWidgetLines(
+      [makeRun("r1", "plan", false, "interactive")],
+      80,
+      mockTheme,
+      5_000,
+    ).join("\n");
+    assert.equal(interactive.includes("Finish with /rex-done. The result returns to the parent."), true);
+    const task = renderSubagentWidgetLines([makeRun("r1", "scout", false)], 80, mockTheme, 5_000).join("\n");
+    assert.equal(task.includes("/rex-done"), false);
   });
 
   it("switches border color to amber (warning) when activeCount === 0", () => {
