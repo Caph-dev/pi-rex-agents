@@ -5,7 +5,7 @@ description: Operating guide for orchestrating asynchronous Pi and multi-CLI sub
 
 # Pi Rex Agents Operating Guide
 
-Use the `rex_agents` tool namespace (`rex_agent`, `rex_agent_list`, `rex_agent_interrupt`, `rex_agent_cancel`, `rex_agent_resume`, `rex_agent_send`, `rex_agent_stop`, `rex_worktree_list`, `rex_worktree_remove`, `rex_agent_write_models`) to delegate parallel investigation, coding, review, and isolated worktree tasks inside Rex.
+Use the `rex_agents` tool namespace (`rex_agent`, `rex_agent_list`, `rex_agent_resume`, `rex_agent_send`, `rex_agent_stop`, `rex_worktree_list`, `rex_worktree_remove`, `rex_agent_write_models`) to delegate parallel investigation, coding, review, and isolated worktree tasks inside Rex.
 
 ## Core Rules
 
@@ -21,10 +21,9 @@ Use the `rex_agents` tool namespace (`rex_agent`, `rex_agent_list`, `rex_agent_i
 4. **Accept checks**:
    - Pass `accept: { run: "npm test" }` to make the child verify before finishing AND have the parent independently re-verify on completion.
 5. **Control & recovery**:
-   - `rex_agent_stop({ id | name, scope: "turn" | "run" })`: `turn` sends Escape and leaves the session open. `run` stops the child. A specialist shuts down through its inbox. Any other run is cancelled.
-   - `rex_agent_interrupt`, `rex_agent_cancel`, and `rex_agent_stop` without `scope` still work. Each result includes one deprecation line.
+   - `rex_agent_stop({ id | name, scope: "turn" | "run" })` requires `scope`. `turn` sends Escape and leaves the session open. `run` stops the child. A specialist shuts down through its inbox. Any other run is cancelled.
    - `rex_agent_resume({ sessionPath, message, autoExit })`: resumes a prior Pi child session with its saved `.policy.json` tool restrictions (refuses managed worktree sessions; continue those in their retained Rex session).
-   - `rex_agent_send` delivers the next task to an idle specialist. `mode: "task"` returns the result and exits. `mode: "interactive"` stays open until `/rex-done`. `persistent` and `interactive` are deprecated aliases.
+   - `rex_agent_send` delivers the next task to an idle specialist. `mode: "task"` returns the result and exits. `mode: "interactive"` stays open until `/rex-done`. `mode: "specialist"` stays open for the next task.
 
 ## Slash Commands
 

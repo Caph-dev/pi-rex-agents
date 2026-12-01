@@ -110,7 +110,7 @@ export function renderToolTextResult(
 }
 
 export function renderRexAgentCall(
-  args: { name?: string; agent?: string; model?: string; worktree?: { branch?: string } | null; persistent?: boolean },
+  args: { name?: string; agent?: string; model?: string; worktree?: { branch?: string } | null },
   theme: Theme,
 ): Text {
   const label = oneLine(args.name ?? "rex-agent");
@@ -118,7 +118,6 @@ export function renderRexAgentCall(
   if (args.agent) extras.push(`agent=${args.agent}`);
   if (args.model) extras.push(`model=${args.model}`);
   if (args.worktree?.branch) extras.push(`wt=${args.worktree.branch}`);
-  if (args.persistent) extras.push("persistent");
   const meta = extras.length > 0 ? theme.fg("dim", ` (${extras.join(", ")})`) : "";
   return new Text(theme.bold(theme.fg("accent", "rex_agent ")) + theme.fg("text", label) + meta, 0, 0);
 }

@@ -47,7 +47,7 @@ A project file replaces a bundled role of the same name. A global file replaces 
 
 `specialist` stays open across tasks.
 
-If you set `persistent` or `interactive` and you do not set `mode`, the launch still runs and the result includes one deprecation line.
+Set `mode` to `task`, `interactive`, or `specialist`.
 
 ### Worktree
 

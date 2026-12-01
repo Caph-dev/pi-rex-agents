@@ -47,7 +47,7 @@ scout 阅读代码树。reviewer 阅读 diff。worker 修改代码。planner 保
 
 `specialist` 跨任务保持打开。
 
-如果你设置了 `persistent` 或 `interactive`，又没有设置 `mode`，这次启动仍会运行，结果里会多一行弃用说明。
+把 `mode` 设为 `task`、`interactive` 或 `specialist`。
 
 ### worktree
 

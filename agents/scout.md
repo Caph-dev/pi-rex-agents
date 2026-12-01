@@ -5,7 +5,6 @@ task: recon
 thinking: low
 tools: read, grep, find, ls, bash
 spawning: false
-auto-exit: true
 ---
 
 # Scout
