@@ -38,6 +38,7 @@ const PRIOR = {
 
 const CHILD_COMMAND = /^\/rex-agent\s+(\S+)/;
 const CONFIG_HEADING = "## Configuration keys";
+const CONFIG_MARKER = "<!-- config-reference -->";
 
 function readReadme(repoRoot: string): string {
   const path = join(repoRoot, "README.md");
@@ -47,14 +48,14 @@ function readReadme(repoRoot: string): string {
   return text;
 }
 
-function findFirstChildCommand(readme: string): { line: number; text: string } {
+export function findFirstChildCommand(readme: string, label = "README.md"): { line: number; text: string } {
   const lines = readme.split(/\r?\n/);
   for (let i = 0; i < lines.length; i += 1) {
     const text = (lines[i] ?? "").trim();
     const match = CHILD_COMMAND.exec(text);
     if (match?.[1] && match[1] !== "list") return { line: i + 1, text };
   }
-  throw new Error("README.md has no /rex-agent command other than list");
+  throw new Error(`${label} has no /rex-agent command other than list`);
 }
 
 function remember(terms: string[], seen: Set<string>, term: string): void {
@@ -63,7 +64,7 @@ function remember(terms: string[], seen: Set<string>, term: string): void {
   terms.push(term);
 }
 
-function codeTermsBefore(readme: string, cutLine: number): string[] {
+export function codeTermsBefore(readme: string, cutLine: number): string[] {
   const lines = readme.split(/\r?\n/);
   const terms: string[] = [];
   const seen = new Set<string>();
@@ -86,7 +87,29 @@ function codeTermsBefore(readme: string, cutLine: number): string[] {
   return terms;
 }
 
+function markedConfigBlock(readme: string): string | null {
+  const parts = readme.split(CONFIG_MARKER);
+  if (parts.length !== 3) return null;
+  const body = parts[1] ?? "";
+  if (!body.startsWith("\n") || !body.endsWith("\n")) return null;
+  return body.slice(1, -1);
+}
+
+function keysFromConfigLines(block: string): string[] {
+  const keys: string[] = [];
+  for (const line of block.split("\n")) {
+    if (!line.trim()) continue;
+    const match = /`([^`]+)`/.exec(line);
+    if (!match?.[1]) throw new Error(`config reference line is missing a key: ${line}`);
+    keys.push(match[1]);
+  }
+  if (keys.length === 0) throw new Error("config reference is empty");
+  return keys;
+}
+
 function userFacingConfigKeys(readme: string): string[] {
+  const marked = markedConfigBlock(readme);
+  if (marked !== null) return keysFromConfigLines(marked);
   const lines = readme.split(/\r?\n/);
   const start = lines.findIndex((line) => line.trim() === CONFIG_HEADING);
   if (start === -1) {

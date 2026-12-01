@@ -314,6 +314,37 @@ export function defaultRexAgentsConfig(): RexAgentsConfig {
   };
 }
 
+function formatConfigAtom(value: unknown): string {
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+    return String(value);
+  }
+  return JSON.stringify(value);
+}
+
+function appendConfigReference(lines: string[], value: unknown, path: string): void {
+  if (isPlainObject(value)) {
+    const entries = Object.entries(value);
+    if (entries.length === 0 && path) {
+      lines.push(`- \`${path}\` is \`${formatConfigAtom(value)}\`.`);
+      return;
+    }
+    for (const [key, child] of entries) {
+      const childPath = path ? `${path}.${key}` : key;
+      if (childPath === "warnings") continue;
+      appendConfigReference(lines, child, childPath);
+    }
+    return;
+  }
+  if (!path || path === "warnings") return;
+  lines.push(`- \`${path}\` is \`${formatConfigAtom(value)}\`.`);
+}
+
+export function renderConfigReference(config: RexAgentsConfig = defaultRexAgentsConfig()): string {
+  const lines: string[] = [];
+  appendConfigReference(lines, config, "");
+  return lines.join("\n");
+}
+
 function assertBoolean(val: unknown, path: string): boolean {
   if (typeof val !== "boolean") throw new Error(`${path} must be a boolean`);
   return val;
