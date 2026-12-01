@@ -1,6 +1,6 @@
 {
   "name": "pi-rex-agents",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Asynchronous multi-agent orchestration extension for Pi inside Rex terminal multiplexer, with OSC 7501/7577 support and managed Git worktrees",
   "keywords": [
     "pi-package",

@@ -5,7 +5,6 @@ task: review
 thinking: high
 tools: read, grep, find, ls, bash
 spawning: false
-auto-exit: true
 ---
 
 # Reviewer

@@ -199,9 +199,7 @@ export interface SubagentLaunchInput {
   tools?: string;
   cwd?: string;
   fork?: boolean;
-  mode?: AgentMode;
-  interactive?: boolean;
-  persistent?: boolean;
+  mode?: string;
   notify?: boolean;
   worktree?: WorktreeSpec | null;
   accept?: AcceptSpec | null;
@@ -490,7 +488,6 @@ export async function launchSubagent(
   worktreePath?: string;
   worktreeBranch?: string;
   error?: string;
-  deprecation?: string;
 }> {
   deps.refreshConfig?.();
   const depth = getCurrentDepth();
@@ -539,14 +536,8 @@ export async function launchSubagent(
     explicitFork: input.fork,
     agentDefs,
   });
-  const resolvedMode = resolveAgentMode({
-    mode: input.mode,
-    persistent: input.persistent,
-    interactive: input.interactive,
-    roleAutoExit: agentDefs?.autoExit,
-    roleInteractive: agentDefs?.interactive,
-  });
-  const behavior = modeBehavior(resolvedMode.mode);
+  const mode = resolveAgentMode({ mode: input.mode ?? agentDefs?.mode });
+  const behavior = modeBehavior(mode);
   const persistent = behavior.persistent;
   const effectiveAutoExit = behavior.autoExit;
   const effectiveInteractive = behavior.interactive;
@@ -616,7 +607,7 @@ export async function launchSubagent(
     sessionMode === "fork" || driver.id !== "pi" ? (driver.id === "pi" ? "direct" : "artifact") : "artifact";
   const hints = buildRoleAndHints({
     identity,
-    mode: resolvedMode.mode,
+    mode,
     notify,
     accept: acceptSpec,
   });
@@ -638,7 +629,7 @@ export async function launchSubagent(
     subagentSessionFile,
     effectiveCwd,
     localAgentDir: existsSync(localAgentDir) ? localAgentDir : undefined,
-    mode: resolvedMode.mode,
+    mode,
     effectiveAutoExit,
     effectiveInteractive,
     closeOnDone,
@@ -717,7 +708,7 @@ export async function launchSubagent(
     artifactDir,
     sentinelFile: built.sentinelFile,
     activityFile: built.activityFile,
-    mode: resolvedMode.mode,
+    mode,
     interactive: effectiveInteractive,
     autoExit: effectiveAutoExit,
     closeOnDone,
@@ -781,7 +772,6 @@ export async function launchSubagent(
     ...(worktreeRecord
       ? { worktreePath: worktreeRecord.path, worktreeBranch: worktreeRecord.branch }
       : {}),
-    ...(resolvedMode.deprecation ? { deprecation: resolvedMode.deprecation } : {}),
   };
 }
 
@@ -1346,7 +1336,7 @@ function maybeNotifyStallAndHang(
     deliverCustomMessage(
       deps.runtime,
       REX_STATUS_MESSAGE_TYPE,
-      `Subagent "${encodeHostValue(running.name, 80)}" (${running.id}) appears stalled (Rex block inspection degraded). Inspect or cancel with rex_agent_cancel.`,
+      `Subagent "${encodeHostValue(running.name, 80)}" (${running.id}) appears stalled (Rex block inspection degraded). Inspect or stop it with rex_agent_stop({ scope: "run" }).`,
       { id: running.id, name: running.name, status: "stalled" },
     );
   } else if (!running.interactive && stallTransition === "recovered") {
@@ -1458,7 +1448,7 @@ export async function cancelSubagent(
   }
   const run = resolved.run;
   if (run.persistent) {
-    throw new Error(`"${run.name}" is a persistent specialist. Use rex_agent_stop instead of rex_agent_cancel.`);
+    throw new Error(`"${run.name}" is a persistent specialist. Stop it with rex_agent_stop({ scope: "run" }).`);
   }
 
   // Record cancel intent BEFORE killing so fallback cannot advance.
@@ -1505,7 +1495,7 @@ export async function cancelSubagent(
         id: run.id,
         name: run.name,
         status: "unconfirmed",
-        error: "Could not confirm process termination within 5s. Call rex_agent_cancel again to retry.",
+        error: 'Could not confirm process termination within 5s. Call rex_agent_stop({ scope: "run" }) again to retry.',
       };
     }
 

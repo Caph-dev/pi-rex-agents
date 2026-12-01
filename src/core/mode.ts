@@ -36,44 +36,12 @@ export function modeBehavior(mode: AgentMode): {
   }
 }
 
-export function modeDeprecationLine(used: {
-  persistent?: boolean;
-  interactive?: boolean;
-}): string | undefined {
-  const names: string[] = [];
-  if (used.persistent !== undefined) names.push("persistent");
-  if (used.interactive !== undefined) names.push("interactive");
-  if (names.length === 0) return undefined;
-  const verb = names.length === 1 ? "is" : "are";
-  return `${names.join(" and ")} ${verb} deprecated. Set mode to "task", "interactive", or "specialist".`;
-}
-
-export function resolveAgentMode(input: {
-  mode?: string;
-  persistent?: boolean;
-  interactive?: boolean;
-  roleAutoExit?: boolean;
-  roleInteractive?: boolean;
-}): { mode: AgentMode; deprecation?: string } {
-  if (input.mode !== undefined) {
-    if (!isAgentMode(input.mode)) {
-      throw new Error(`Invalid mode "${input.mode}". Expected task, interactive, or specialist.`);
-    }
-    return { mode: input.mode };
+export function resolveAgentMode(input: { mode?: string } = {}): AgentMode {
+  if (input.mode === undefined) return "task";
+  if (!isAgentMode(input.mode)) {
+    throw new Error(`Invalid mode "${input.mode}". Expected task, interactive, or specialist.`);
   }
-
-  const persistent = input.persistent === true;
-  const interactive = input.interactive !== undefined ? input.interactive : input.roleInteractive;
-  const autoExit = input.roleAutoExit;
-  let mode: AgentMode = "task";
-  if (persistent) mode = "specialist";
-  else if (interactive === true || autoExit === false) mode = "interactive";
-
-  const deprecation = modeDeprecationLine({
-    persistent: input.persistent,
-    interactive: input.interactive,
-  });
-  return deprecation ? { mode, deprecation } : { mode };
+  return input.mode;
 }
 
 export function stepIdleReminder(

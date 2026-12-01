@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { TASK_CATEGORIES, isTaskCategory, resolveAgentConfigDir, type TaskCategory } from "./config.ts";
+import { isAgentMode, type AgentMode } from "./mode.ts";
 
 export type SubagentSessionMode = "standalone" | "lineage-only" | "fork";
 export type AgentSource = "project" | "global" | "pack" | "bundled";
@@ -18,8 +19,7 @@ export interface AgentDefinition {
   systemPromptMode?: "append" | "replace";
   spawning?: boolean;
   denyTools?: string;
-  autoExit?: boolean;
-  interactive?: boolean;
+  mode?: AgentMode;
   cwd?: string;
   cli?: string;
   commandTemplate?: string;
@@ -32,8 +32,6 @@ export interface AgentDefinition {
 export const PARENT_ORCHESTRATION_TOOLS: readonly string[] = [
   "rex_agent",
   "rex_agent_list",
-  "rex_agent_interrupt",
-  "rex_agent_cancel",
   "rex_agent_resume",
   "rex_agent_send",
   "rex_agent_stop",
@@ -45,8 +43,6 @@ export const PARENT_ORCHESTRATION_TOOLS: readonly string[] = [
 const LEGACY_TOOL_ALIASES: Record<string, string> = {
   subagent: "rex_agent",
   subagents_list: "rex_agent_list",
-  subagent_interrupt: "rex_agent_interrupt",
-  subagent_cancel: "rex_agent_cancel",
   subagent_resume: "rex_agent_resume",
   subagent_send: "rex_agent_send",
   subagent_stop: "rex_agent_stop",
@@ -142,6 +138,17 @@ export function parseAgentMarkdown(
   const systemPromptMode: "append" | "replace" | undefined =
     spModeRaw === "append" || spModeRaw === "replace" ? spModeRaw : undefined;
 
+  const modeRaw = frontmatter.mode?.trim();
+  let mode: AgentMode | undefined;
+  if (modeRaw) {
+    if (!isAgentMode(modeRaw)) {
+      throw new InvalidAgentFileError(
+        `Invalid mode "${modeRaw}" in ${filePath}. Expected task, interactive, or specialist.`,
+      );
+    }
+    mode = modeRaw;
+  }
+
   return {
     name,
     ...(frontmatter.description ? { description: frontmatter.description } : {}),
@@ -154,8 +161,7 @@ export function parseAgentMarkdown(
     ...(systemPromptMode ? { systemPromptMode } : {}),
     ...(frontmatter.spawning !== undefined ? { spawning: parseBool(frontmatter.spawning) } : {}),
     ...(frontmatter["deny-tools"] ? { denyTools: frontmatter["deny-tools"] } : {}),
-    ...(frontmatter["auto-exit"] !== undefined ? { autoExit: parseBool(frontmatter["auto-exit"]) } : {}),
-    ...(frontmatter.interactive !== undefined ? { interactive: parseBool(frontmatter.interactive) } : {}),
+    ...(mode ? { mode } : {}),
     ...(frontmatter.cwd ? { cwd: frontmatter.cwd } : {}),
     ...(frontmatter.cli ? { cli: frontmatter.cli } : {}),
     ...(frontmatter.command ? { commandTemplate: frontmatter.command } : {}),

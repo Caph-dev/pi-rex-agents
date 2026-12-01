@@ -62,15 +62,40 @@ describe("Catalog precedence, legacy alias mapping & session launch policy", () 
 
   it("binds bundled roles to recon, coding, review, and architecture", () => {
     const expected = {
-      scout: "recon",
-      worker: "coding",
-      reviewer: "review",
-      planner: "architecture",
+      scout: { task: "recon", mode: undefined },
+      worker: { task: "coding", mode: undefined },
+      reviewer: { task: "review", mode: undefined },
+      planner: { task: "architecture", mode: "interactive" },
     } as const;
-    for (const [name, task] of Object.entries(expected)) {
+    for (const [name, role] of Object.entries(expected)) {
       const def = loadAgentDefinition(name, { cwd: projectDir, agentDir });
-      assert.equal(def?.task, task);
+      assert.equal(def?.task, role.task);
+      assert.equal(def?.mode, role.mode);
+      assert.equal(Object.hasOwn(def ?? {}, "autoExit"), false);
+      assert.equal(Object.hasOwn(def ?? {}, "interactive"), false);
     }
+  });
+
+  it("rejects an unknown mode in role frontmatter", () => {
+    writeFileSync(
+      join(projectDir, ".pi", "agents", "broken-mode.md"),
+      "---\nname: broken-mode\nmode: forever\n---\nBody\n",
+    );
+    assert.throws(
+      () => loadAgentDefinition("broken-mode", { cwd: projectDir, agentDir }),
+      /Invalid mode "forever"/,
+    );
+  });
+
+  it("ignores role auto-exit and interactive frontmatter", () => {
+    writeFileSync(
+      join(projectDir, ".pi", "agents", "legacy.md"),
+      "---\nname: legacy\nauto-exit: false\ninteractive: true\n---\nBody\n",
+    );
+    const def = loadAgentDefinition("legacy", { cwd: projectDir, agentDir });
+    assert.equal(def?.mode, undefined);
+    assert.equal(Object.hasOwn(def ?? {}, "autoExit"), false);
+    assert.equal(Object.hasOwn(def ?? {}, "interactive"), false);
   });
 
   it("rejects an unknown task category in role frontmatter", () => {

@@ -4,7 +4,7 @@ description: Interactive architect & planner — collaborates with the user in i
 task: architecture
 thinking: high
 session-mode: lineage-only
-auto-exit: false
+mode: interactive
 ---
 
 # Planner

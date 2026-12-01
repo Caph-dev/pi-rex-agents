@@ -1,12 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
+
+0.3.0 removes the 0.2 aliases.
+
+- `rex_agent_interrupt` is removed. Use `rex_agent_stop` with `scope` set to `turn`. `turn` interrupts the current turn and leaves the session open.
+- `rex_agent_cancel` is removed. Use `rex_agent_stop` with `scope` set to `run`. `run` stops the child. A specialist shuts down through its inbox. Any other run is cancelled.
+- `rex_agent_stop` requires `scope` set to `turn` or `run`. Omitting `scope` is an error.
+- The launch fields `persistent` and `interactive` are removed. Set `mode` to `task`, `interactive`, or `specialist`. `task` is the default. `specialist` keeps the run open for `rex_agent_send`. `interactive` keeps the run open until `/rex-done`.
+- The role fields `auto-exit` and `interactive` are removed. Set `mode` in the role file. The bundled planner sets `mode: interactive`. Scout, worker, and reviewer omit `mode` and run as `task`.
 
 A failed child stays open when `closeOnDone` is true. A successful child still follows `closeOnDone`.
-
-`rex_agent_stop` takes `scope`. `turn` interrupts the current turn. `run` stops the child. A specialist shuts down through its inbox. Any other run is cancelled.
-
-`rex_agent_interrupt`, `rex_agent_cancel`, and `rex_agent_stop` without `scope` still work. Each result adds one deprecation line. Pass `scope` on `rex_agent_stop` instead.
 
 `/rex-agents` lists running children. From that list you can focus the block, interrupt the turn, stop the run, or copy the resume command.
 

@@ -136,7 +136,7 @@ describe("Widget width invariants, amber border & tool/command registration", ()
     assert.ok(openOnlyHeader.includes("<warning>"));
   });
 
-  it("registers all 10 rex_agents tools and 7 rex-* commands without legacy name collisions", () => {
+  it("registers 8 rex_agents tools and 7 rex-* commands", () => {
     const registeredTools: Array<{ name: string; namespace?: { name: string }; defaultActive?: boolean }> = [];
     const registeredCommands: string[] = [];
     const registeredRenderers: string[] = [];
@@ -158,8 +158,6 @@ describe("Widget width invariants, amber border & tool/command registration", ()
       toolNames,
       [
         "rex_agent",
-        "rex_agent_cancel",
-        "rex_agent_interrupt",
         "rex_agent_list",
         "rex_agent_resume",
         "rex_agent_send",

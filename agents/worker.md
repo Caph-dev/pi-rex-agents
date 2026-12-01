@@ -5,7 +5,6 @@ task: coding
 thinking: medium
 tools: read, bash, edit, write, grep, find, ls
 spawning: false
-auto-exit: true
 ---
 
 # Worker

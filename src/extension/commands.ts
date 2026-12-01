@@ -459,8 +459,10 @@ export function registerRexCommands(options: {
           agent: roleName,
           task,
         });
-        const started = `Started Rex subagent "${res.name}" (${res.id}) using ${res.model} [${res.thinking}] in block ${res.blockId}.`;
-        ctx.ui.notify(res.deprecation ? `${started}\n${res.deprecation}` : started, "info");
+        ctx.ui.notify(
+          `Started Rex subagent "${res.name}" (${res.id}) using ${res.model} [${res.thinking}] in block ${res.blockId}.`,
+          "info",
+        );
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         ctx.ui.notify(appendNextStep(`Failed to start "${roleName}": ${message}`, NEXT_STEP_DOCTOR), "error");

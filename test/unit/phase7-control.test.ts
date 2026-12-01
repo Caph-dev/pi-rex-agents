@@ -150,10 +150,11 @@ describe("phase 7 child control", () => {
     assert.deepEqual(calls, ["escape", "close"]);
   });
 
-  it("deprecated control names call rex_agent_stop and include one deprecation line", async () => {
+  it("rex_agent_stop requires scope turn or run", async () => {
+    const calls: string[] = [];
     const runtime = getOrCreateRuntimeState();
     runtime.runningSubagents.clear();
-    const run = makeRun(tempDir, "dep-1", "worker");
+    const run = makeRun(tempDir, "stop-1", "worker");
     runtime.runningSubagents.set(run.id, run);
     const tools = new Map<string, ToolExecute>();
     const pi = {
@@ -175,46 +176,43 @@ describe("phase 7 child control", () => {
       agentDir: tempDir,
       config: defaultRexAgentsConfig(),
       surface: {
-        async sendEscape() {},
-        async sendText() {},
-        async closeBlock() {},
+        async sendEscape() {
+          calls.push("escape");
+        },
+        async sendText() {
+          calls.push("text");
+        },
+        async closeBlock() {
+          calls.push("close");
+        },
         async inspectBlock() {
           return { kind: "missing" };
         },
       } as unknown as RexSurfaceProvider,
     })(pi as unknown as ExtensionAPI);
 
+    const stop = tools.get("rex_agent_stop");
+    assert.ok(stop);
     try {
-      const interrupt = await tools.get("rex_agent_interrupt")?.("1", { id: run.id });
-      const interruptText = textOf(interrupt);
-      assert.match(interruptText, /Sent Escape interrupt to "worker"/);
-      assert.equal(
-        interruptText.trim().split("\n").at(-1),
-        'rex_agent_interrupt is deprecated. Use rex_agent_stop({ scope: "turn" }).',
-      );
+      assert.equal(tools.has("rex_agent_interrupt"), false);
+      assert.equal(tools.has("rex_agent_cancel"), false);
 
-      const cancel = await tools.get("rex_agent_cancel")?.("2", { id: run.id });
-      assert.equal(
-        textOf(cancel).trim().split("\n").at(-1),
-        'rex_agent_cancel is deprecated. Use rex_agent_stop({ scope: "run" }).',
+      await assert.rejects(() => stop("1", { id: run.id }), /rex_agent_stop requires scope "turn" or "run"/);
+      await assert.rejects(
+        () => stop("2", { id: run.id, scope: "forever" }),
+        /rex_agent_stop requires scope "turn" or "run"/,
       );
+      assert.deepEqual(calls, []);
 
-      const again = makeRun(tempDir, "dep-2", "reviewer");
-      runtime.runningSubagents.set(again.id, again);
-      const bare = await tools.get("rex_agent_stop")?.("3", { id: again.id });
-      const bareText = textOf(bare);
-      assert.match(bareText, /Stopped "reviewer"/);
-      assert.equal(
-        bareText.trim().split("\n").at(-1),
-        'rex_agent_stop without scope is deprecated. Pass scope "turn" or "run".',
-      );
+      const turnedText = textOf(await stop("3", { id: run.id, scope: "turn" }));
+      assert.match(turnedText, /Interrupted the turn for "worker"/);
+      assert.equal(turnedText.includes("deprecated"), false);
+      assert.deepEqual(calls, ["escape"]);
 
-      const scopedRun = makeRun(tempDir, "dep-3", "planner");
-      runtime.runningSubagents.set(scopedRun.id, scopedRun);
-      const scoped = await tools.get("rex_agent_stop")?.("4", { id: scopedRun.id, scope: "turn" });
-      const scopedText = textOf(scoped);
-      assert.match(scopedText, /Interrupted the turn for "planner"/);
-      assert.equal(scopedText.includes("deprecated"), false);
+      const stoppedText = textOf(await stop("4", { id: run.id, scope: "run" }));
+      assert.match(stoppedText, /Stopped "worker"/);
+      assert.equal(stoppedText.includes("deprecated"), false);
+      assert.deepEqual(calls, ["escape", "close"]);
     } finally {
       runtime.runningSubagents.clear();
     }

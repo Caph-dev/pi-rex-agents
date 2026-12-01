@@ -88,18 +88,8 @@ const RexAgentParams = Type.Object({
         'Child lifetime. "task" exits and returns the result (default). "interactive" stays open until /rex-done. "specialist" stays open for rex_agent_send.',
     }),
   ),
-  interactive: Type.Optional(
-    Type.Boolean({
-      description: 'Deprecated. Use mode "interactive". When mode is omitted, true keeps the child open.',
-    }),
-  ),
-  persistent: Type.Optional(
-    Type.Boolean({
-      description: 'Deprecated. Use mode "specialist" to keep the child open for rex_agent_send.',
-    }),
-  ),
   notify: Type.Optional(
-    Type.Boolean({ description: "When persistent=true, allow rex_agent_notify updates between tasks." }),
+    Type.Boolean({ description: 'When mode is "specialist", allow rex_agent_notify updates between tasks.' }),
   ),
   closeOnDone: Type.Optional(
     Type.Boolean({ description: "Override behavior.closeOnDone for this launch (false leaves pane open)." }),
@@ -127,25 +117,14 @@ const RexAgentParams = Type.Object({
   ),
 });
 
-const TargetParams = Type.Object({
-  id: Type.Optional(Type.String({ description: "Exact subagent run ID" })),
-  name: Type.Optional(Type.String({ description: "Exact unambiguous subagent display name" })),
-});
-
 const StopParams = Type.Object({
   id: Type.Optional(Type.String({ description: "Exact subagent run ID" })),
   name: Type.Optional(Type.String({ description: "Exact unambiguous subagent display name" })),
-  scope: Type.Optional(
-    Type.Union([Type.Literal("turn"), Type.Literal("run")], {
-      description:
-        '"turn" interrupts the current turn and leaves the session open. "run" stops the child. The run type chooses a specialist shutdown or an ordinary cancel. Omitting scope is deprecated and stops the run.',
-    }),
-  ),
+  scope: Type.Union([Type.Literal("turn"), Type.Literal("run")], {
+    description:
+      '"turn" interrupts the current turn and leaves the session open. "run" stops the child. A specialist shuts down through its inbox. Any other run is cancelled.',
+  }),
 });
-
-const INTERRUPT_DEPRECATION = 'rex_agent_interrupt is deprecated. Use rex_agent_stop({ scope: "turn" }).';
-const CANCEL_DEPRECATION = 'rex_agent_cancel is deprecated. Use rex_agent_stop({ scope: "run" }).';
-const STOP_DEPRECATION = 'rex_agent_stop without scope is deprecated. Pass scope "turn" or "run".';
 
 function formatStopResult(res: AgentStopResult): string {
   if (res.scope === "turn") {
@@ -331,7 +310,6 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
         if (res.worktreePath) {
           lines.push(`worktree=${res.worktreePath} (branch=${res.worktreeBranch})`);
         }
-        if (res.deprecation) lines.push(res.deprecation);
         return {
           content: [{ type: "text", text: lines.join("\n") }],
           details: res,
@@ -389,54 +367,7 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
       },
     });
 
-    // 3. rex_agent_interrupt
-    pi.registerTool({
-      name: "rex_agent_interrupt",
-      label: "Rex Agent Interrupt",
-      namespace: REX_AGENTS_NAMESPACE,
-      description:
-        'Deprecated. Use rex_agent_stop({ scope: "turn" }). Sends Escape to interrupt the current turn without closing the pane.',
-      parameters: TargetParams,
-      renderResult: (res, opts, theme) => renderToolTextResult(res, opts, theme),
-      async execute(_id, params: Static<typeof TargetParams>) {
-        const res = await stopSubagent(deps, { ...params, scope: "turn" });
-        return {
-          content: [
-            {
-              type: "text",
-              text: `Sent Escape interrupt to "${res.name}" (${res.id}). Session stays open.\n${INTERRUPT_DEPRECATION}`,
-            },
-          ],
-          details: res,
-        };
-      },
-    });
-
-    // 4. rex_agent_cancel
-    pi.registerTool({
-      name: "rex_agent_cancel",
-      label: "Rex Agent Cancel",
-      namespace: REX_AGENTS_NAMESPACE,
-      description:
-        'Deprecated. Use rex_agent_stop({ scope: "run" }). Stops the child. A specialist shuts down gracefully. Any other run is cancelled.',
-      parameters: TargetParams,
-      renderResult: (res, opts, theme) => renderToolTextResult(res, opts, theme),
-      async execute(_id, params: Static<typeof TargetParams>) {
-        const res = await stopSubagent(deps, { ...params, scope: "run" });
-        const status = res.status === "stopped" ? "confirmed" : res.status;
-        return {
-          content: [
-            {
-              type: "text",
-              text: `Cancel ${status} for "${res.name || params.name || params.id}" (${res.id || "n/a"})${res.error ? `: ${res.error}` : "."}\n${CANCEL_DEPRECATION}`,
-            },
-          ],
-          details: res,
-        };
-      },
-    });
-
-    // 5. rex_agent_resume
+    // 3. rex_agent_resume
     pi.registerTool({
       name: "rex_agent_resume",
       label: "Rex Agent Resume",
@@ -459,7 +390,7 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
       },
     });
 
-    // 6. rex_agent_send
+    // 4. rex_agent_send
     pi.registerTool({
       name: "rex_agent_send",
       label: "Rex Agent Send",
@@ -486,32 +417,34 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
       },
     });
 
-    // 7. rex_agent_stop
+    // 5. rex_agent_stop
     pi.registerTool({
       name: "rex_agent_stop",
       label: "Rex Agent Stop",
       namespace: REX_AGENTS_NAMESPACE,
       description:
-        'Interrupt the current turn with scope "turn", or stop the child with scope "run". A specialist run shuts down through its inbox. Any other run is cancelled. Omitting scope is deprecated and stops the run.',
+        'Interrupt the current turn with scope "turn", or stop the child with scope "run". A specialist run shuts down through its inbox. Any other run is cancelled. scope is required.',
       parameters: StopParams,
       renderResult: (res, opts, theme) => renderToolTextResult(res, opts, theme),
       async execute(_id, params: Static<typeof StopParams>) {
-        const scope = params.scope === "turn" || params.scope === "run" ? params.scope : undefined;
+        const scope = params.scope;
+        if (scope !== "turn" && scope !== "run") {
+          throw new Error('rex_agent_stop requires scope "turn" or "run".');
+        }
         const res = await stopSubagent(deps, {
           id: params.id,
           name: params.name,
-          scope: scope ?? "run",
+          scope,
         });
-        const text = formatStopResult(res);
         return {
-          content: [{ type: "text", text: scope ? text : `${text}\n${STOP_DEPRECATION}` }],
+          content: [{ type: "text", text: formatStopResult(res) }],
           details: res,
           isError: res.status !== "interrupted" && res.status !== "stopped",
         };
       },
     });
 
-    // 8. rex_worktree_list
+    // 6. rex_worktree_list
     pi.registerTool({
       name: "rex_worktree_list",
       label: "Rex Worktree List",
@@ -536,7 +469,7 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
       },
     });
 
-    // 9. rex_worktree_remove
+    // 7. rex_worktree_remove
     pi.registerTool({
       name: "rex_worktree_remove",
       label: "Rex Worktree Remove",
@@ -573,7 +506,7 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
       },
     });
 
-    // 10. rex_agent_write_models (inactive until /rex-init "Let the model draft")
+    // 8. rex_agent_write_models (inactive until /rex-init "Let the model draft")
     pi.registerTool({
       name: "rex_agent_write_models",
       label: "Rex Agent Write Models",
