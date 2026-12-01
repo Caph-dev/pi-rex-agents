@@ -1,6 +1,7 @@
 ---
 name: worker
 description: Focused implementation engineer — writes code, runs focused tests, and verifies results.
+task: coding
 thinking: medium
 tools: read, bash, edit, write, grep, find, ls
 spawning: false

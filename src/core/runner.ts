@@ -521,6 +521,7 @@ export async function launchSubagent(
     agentName: agentDefs?.name,
     agentModel: agentDefs?.model,
     agentThinking: agentDefs?.thinking,
+    agentTask: agentDefs?.task,
     modelConfig: deps.config.models,
     parentModel: currentParentModelId(ctx),
     parentThinking: pi.getThinkingLevel() as ThinkingLevel,

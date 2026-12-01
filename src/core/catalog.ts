@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveAgentConfigDir } from "./config.ts";
+import { TASK_CATEGORIES, isTaskCategory, resolveAgentConfigDir, type TaskCategory } from "./config.ts";
 
 export type SubagentSessionMode = "standalone" | "lineage-only" | "fork";
 export type AgentSource = "project" | "global" | "pack" | "bundled";
@@ -10,6 +10,7 @@ export interface AgentDefinition {
   name: string;
   description?: string;
   model?: string;
+  task?: TaskCategory;
   thinking?: string;
   tools?: string;
   skills?: string;
@@ -59,6 +60,13 @@ const LEGACY_TOOL_ALIASES: Record<string, string> = {
 
 const CORE_DIR = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_BUNDLED_AGENTS_DIR = join(CORE_DIR, "..", "..", "agents");
+
+export class InvalidAgentFileError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidAgentFileError";
+  }
+}
 
 export function normalizeToolName(name: string): string {
   const trimmed = name.trim();
@@ -113,6 +121,17 @@ export function parseAgentMarkdown(
   const name = frontmatter.name?.trim() || stem;
   if (!name) return null;
 
+  const rawTask = frontmatter.task?.trim();
+  let task: TaskCategory | undefined;
+  if (rawTask) {
+    if (!isTaskCategory(rawTask)) {
+      throw new InvalidAgentFileError(
+        `Unknown task category "${rawTask}" in ${filePath}. Expected one of: ${TASK_CATEGORIES.join(", ")}.`,
+      );
+    }
+    task = rawTask;
+  }
+
   const sessionModeRaw = frontmatter["session-mode"];
   const sessionMode: SubagentSessionMode | undefined =
     sessionModeRaw === "standalone" || sessionModeRaw === "lineage-only" || sessionModeRaw === "fork"
@@ -127,6 +146,7 @@ export function parseAgentMarkdown(
     name,
     ...(frontmatter.description ? { description: frontmatter.description } : {}),
     ...(frontmatter.model ? { model: frontmatter.model } : {}),
+    ...(task ? { task } : {}),
     ...(frontmatter.thinking ? { thinking: frontmatter.thinking } : {}),
     ...(frontmatter.tools ? { tools: frontmatter.tools } : {}),
     ...(frontmatter.skills ? { skills: frontmatter.skills } : {}),
@@ -157,8 +177,8 @@ function readAgentDir(dir: string, source: AgentSource): AgentDefinition[] {
       const content = readFileSync(fullPath, "utf8");
       const parsed = parseAgentMarkdown(content, fullPath, source);
       if (parsed) results.push(parsed);
-    } catch {
-      // skip unreadable role file
+    } catch (error) {
+      if (error instanceof InvalidAgentFileError) throw error;
     }
   }
   return results;

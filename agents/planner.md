@@ -1,6 +1,7 @@
 ---
 name: planner
 description: Interactive architect & planner — collaborates with the user in its own Rex pane to align on design before execution.
+task: architecture
 thinking: high
 session-mode: lineage-only
 auto-exit: false

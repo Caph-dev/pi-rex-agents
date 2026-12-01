@@ -42,6 +42,10 @@ export const TASK_CATEGORIES: readonly TaskCategory[] = [
   "docs",
 ];
 
+export function isTaskCategory(value: string): value is TaskCategory {
+  return (TASK_CATEGORIES as readonly string[]).includes(value);
+}
+
 export interface ModelConfig {
   default?: string;
   agents: Record<string, string>;

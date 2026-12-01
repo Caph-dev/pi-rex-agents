@@ -1,6 +1,7 @@
 ---
 name: scout
 description: Fast codebase reconnaissance — maps files, symbols, patterns, and constraints without modifying code.
+task: recon
 thinking: low
 tools: read, grep, find, ls, bash
 spawning: false
