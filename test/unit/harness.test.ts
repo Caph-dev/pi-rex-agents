@@ -283,14 +283,9 @@ describe("Harness drivers & launch script env hygiene", () => {
 
     assert.deepEqual(tokens, ["pi", "--session", sessionId]);
     assert.equal(built.command.split("\n")[0], `cd ${shellQuote(realCwd)}`);
-    assert.equal(built.command.includes("--session-dir"), false);
-    assert.equal(built.command.includes("--tools"), false);
-    assert.equal(built.command.includes("--name"), false);
-    assert.equal(built.command.includes("--model"), false);
-    assert.equal(built.command.includes("--thinking"), false);
-    assert.equal(built.command.includes("--system-prompt"), false);
-    assert.equal(built.command.includes("--append-system-prompt"), false);
-    assert.equal(built.command.includes("--approve"), false);
+    for (const flag of ["-e", "--session-dir", "--tools", "--name", "--model", "--thinking", "--system-prompt", "--append-system-prompt", "--approve"]) {
+      assert.equal(tokens.includes(flag), false, flag);
+    }
     assert.equal(built.command.includes("Map the auth flow"), false);
     assert.ok(built.scriptPreamble.includes("unset PI_CODING_AGENT_DIR"));
     assert.ok(built.scriptPreamble.includes("unset PI_CODING_AGENT_SESSION_DIR"));
@@ -388,14 +383,12 @@ describe("Harness drivers & launch script env hygiene", () => {
     assert.equal(text[1]?.includes("/rex-done"), false);
     assert.ok(text[2]?.includes("Finish with /rex-done. The result returns to the parent."));
     assert.ok(text[2]?.includes("Before finishing, verify your work passes: `npm test`."));
-    assert.equal(built.command.includes("-e"), false);
-    assert.equal(built.command.includes("--tools"), false);
-    assert.equal(built.command.includes("--model"), false);
-    assert.equal(built.command.includes("--thinking"), false);
-    assert.equal(built.command.includes("--system-prompt"), false);
-    assert.equal(built.command.includes("--append-system-prompt"), false);
-    assert.equal(built.command.includes("/rex-done"), false);
-    assert.equal(built.command.includes("npm test"), false);
+    for (const flag of ["-e", "--tools", "--model", "--thinking", "--system-prompt", "--append-system-prompt"]) {
+      assert.equal(tokens.includes(flag), false, flag);
+    }
+    assert.equal(tokens.includes("/rex-done"), false);
+    assert.equal(tokens.includes("npm"), false);
+    assert.equal(tokens.includes("test"), false);
   });
 
   it("puts a non-worktree fork hint in the session instead of the process argv", () => {
