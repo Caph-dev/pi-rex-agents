@@ -32,7 +32,7 @@ export interface RuntimeAttemptPlan {
   provider: string;
   modelId: string;
   thinking: ThinkingLevel;
-  source: "explicit" | "task-category" | "agent-frontmatter" | "config-agent" | "config-default" | "parent";
+  source: "explicit" | "task-category" | "agent-frontmatter" | "config-agent" | "parent";
   taskCategory?: TaskCategory;
 }
 
@@ -86,12 +86,62 @@ export function parseTaskCategorySpec(spec: string): TaskCategory | null {
   return rawCat as TaskCategory;
 }
 
+const NO_MODEL_ERROR =
+  "Unable to determine a model for subagent (neither explicit, configured, nor parent model is set).";
+
+type ModelSource = RuntimeAttemptPlan["source"];
+
+type ModelChoice =
+  | { kind: "category"; category: TaskCategory; source: ModelSource }
+  | { kind: "ids"; ids: string[]; source: ModelSource };
+
+function modelStringChoice(spec: string, source: ModelSource, allowFallbackList: boolean): ModelChoice {
+  const trimmed = spec.trim();
+  const category = parseTaskCategorySpec(trimmed);
+  if (category) return { kind: "category", category, source };
+  if (allowFallbackList && trimmed.includes(",")) {
+    return {
+      kind: "ids",
+      ids: trimmed
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean),
+      source,
+    };
+  }
+  return { kind: "ids", ids: [trimmed], source };
+}
+
+function resolveCategoryModels(options: {
+  category: TaskCategory;
+  source: ModelSource;
+  modelConfig: ModelConfig;
+  parentModel?: string;
+  authMap: ReadonlyMap<string, CatalogModelEntry>;
+  hasAuthCatalog: boolean;
+}): { ids: string[]; source: ModelSource; taskCategory: TaskCategory } {
+  const configured = options.modelConfig.tasks[options.category] ?? [];
+  if (configured.length === 0) {
+    if (!options.parentModel) throw new Error(NO_MODEL_ERROR);
+    return { ids: [options.parentModel], source: "parent", taskCategory: options.category };
+  }
+  const ids = options.hasAuthCatalog ? configured.filter((id) => options.authMap.has(id)) : [...configured];
+  if (ids.length === 0) {
+    throw new Error(
+      `Configured models for task:${options.category} (${configured.join(", ")}) are not authenticated in the current registry.`,
+    );
+  }
+  const source = options.source === "explicit" ? "task-category" : options.source;
+  return { ids, source, taskCategory: options.category };
+}
+
 export function resolveRuntimePlans(options: {
   explicitModel?: string;
   explicitThinking?: ThinkingLevel;
   agentName?: string;
   agentModel?: string;
   agentThinking?: string;
+  agentTask?: TaskCategory;
   modelConfig: ModelConfig;
   parentModel?: string;
   parentThinking: ThinkingLevel;
@@ -104,6 +154,7 @@ export function resolveRuntimePlans(options: {
     agentName,
     agentModel,
     agentThinking,
+    agentTask,
     modelConfig,
     parentModel,
     parentThinking,
@@ -113,74 +164,60 @@ export function resolveRuntimePlans(options: {
 
   const authMap = new Map<string, CatalogModelEntry>();
   if (authenticatedModels) {
-    for (const m of authenticatedModels) {
-      authMap.set(m.fullId, m);
+    for (const entry of authenticatedModels) {
+      authMap.set(entry.fullId, entry);
     }
   }
+  const hasAuthCatalog = authMap.size > 0;
 
   const resolveModelInfo = (fullId: string): CatalogModelEntry | undefined => {
-    if (authMap.size === 0) return undefined;
+    if (!hasAuthCatalog) return undefined;
     return authMap.get(fullId);
   };
 
-  let rawCandidates: string[] = [];
-  let source: RuntimeAttemptPlan["source"] = "parent";
-  let taskCategory: TaskCategory | undefined;
+  const categoryOptions = {
+    modelConfig,
+    parentModel,
+    authMap,
+    hasAuthCatalog,
+  };
 
-  if (explicitModel && explicitModel.trim()) {
-    const trimmed = explicitModel.trim();
-    const cat = parseTaskCategorySpec(trimmed);
-    if (cat) {
-      taskCategory = cat;
-      source = "task-category";
-      const configured = modelConfig.tasks[cat] ?? [];
-      if (configured.length === 0) {
-        throw new Error(
-          `No models configured for task:${cat}. Run /rex-init or set models.tasks.${cat} in config.json.`,
-        );
-      }
-      rawCandidates = authenticatedModels
-        ? configured.filter((id) => authMap.has(id))
-        : [...configured];
-      if (rawCandidates.length === 0) {
-        throw new Error(
-          `Configured models for task:${cat} (${configured.join(", ")}) are not authenticated in the current registry.`,
-        );
-      }
-    } else if (trimmed.includes(",")) {
-      if (isWorktree) {
-        throw new Error("Fallback model lists cannot be used with managed worktree launches.");
-      }
-      source = "explicit";
-      rawCandidates = trimmed
-        .split(",")
-        .map((item) => item.trim())
-        .filter(Boolean);
-    } else {
-      source = "explicit";
-      rawCandidates = [trimmed];
+  let chosen: { ids: string[]; source: ModelSource; taskCategory?: TaskCategory } | undefined;
+
+  if (explicitModel?.trim()) {
+    const choice = modelStringChoice(explicitModel, "explicit", true);
+    if (choice.kind === "ids" && isWorktree && choice.ids.length > 1) {
+      throw new Error("Fallback model lists cannot be used with managed worktree launches.");
     }
-  } else if (agentModel && agentModel.trim()) {
-    source = "agent-frontmatter";
-    rawCandidates = [agentModel.trim()];
-  } else if (agentName && modelConfig.agents[agentName]) {
-    source = "config-agent";
-    rawCandidates = [modelConfig.agents[agentName]];
-  } else if (modelConfig.default) {
-    source = "config-default";
-    rawCandidates = [modelConfig.default];
+    chosen =
+      choice.kind === "category"
+        ? resolveCategoryModels({ ...categoryOptions, category: choice.category, source: choice.source })
+        : { ids: choice.ids, source: "explicit" };
+  } else if (agentModel?.trim()) {
+    const choice = modelStringChoice(agentModel, "agent-frontmatter", false);
+    chosen =
+      choice.kind === "category"
+        ? resolveCategoryModels({ ...categoryOptions, category: choice.category, source: choice.source })
+        : { ids: choice.ids, source: "agent-frontmatter" };
+  } else if (agentName && modelConfig.agents[agentName]?.trim()) {
+    const choice = modelStringChoice(modelConfig.agents[agentName], "config-agent", false);
+    chosen =
+      choice.kind === "category"
+        ? resolveCategoryModels({ ...categoryOptions, category: choice.category, source: choice.source })
+        : { ids: choice.ids, source: "config-agent" };
+  } else if (agentTask) {
+    chosen = resolveCategoryModels({ ...categoryOptions, category: agentTask, source: "task-category" });
   } else if (parentModel) {
-    source = "parent";
-    rawCandidates = [parentModel];
+    chosen = { ids: [parentModel], source: "parent" };
   }
 
-  if (rawCandidates.length === 0) {
-    throw new Error("Unable to determine a model for subagent (neither explicit, configured, nor parent model is set).");
+  if (!chosen || chosen.ids.length === 0) {
+    throw new Error(NO_MODEL_ERROR);
   }
 
-  if (isWorktree) {
-    rawCandidates = [rawCandidates[0]];
-  }
+  const rawCandidates = isWorktree ? chosen.ids.slice(0, 1) : chosen.ids;
+  const source = chosen.source;
+  const taskCategory = chosen.taskCategory;
 
   if (explicitThinking !== undefined && !isThinkingLevel(explicitThinking)) {
     throw new Error(`Invalid thinking level "${String(explicitThinking)}".`);

@@ -151,6 +151,10 @@ export async function verifyAcceptInParent(options: {
   };
 }
 
+export function acceptHintText(command: string): string {
+  return `Before finishing, verify your work passes: \`${command}\`.`;
+}
+
 export function formatAcceptLine(result: AcceptResult): string {
   if (result.verdict === "none") return "Check: none";
   if (result.verdict === "skipped") return `Check: skipped (${encodeHostValue(result.command ?? "", 120)})`;

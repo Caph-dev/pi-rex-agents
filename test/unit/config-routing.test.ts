@@ -3,14 +3,19 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { loadAgentDefinition } from "../../src/core/catalog.ts";
 import {
+  TASK_CATEGORIES,
   getOutcomeLedgerPath,
   getRexAgentsConfigPath,
   loadRexAgentsConfig,
   readHerdrImportableConfig,
   writeTaskModelsConfig,
+  type ModelConfig,
+  type TaskCategory,
 } from "../../src/core/config.ts";
 import { appendOutcomeLedger, resolveRuntimePlans } from "../../src/core/routing.ts";
+import { buildRexPlanPrompt } from "../../src/extension/plan-prompt.ts";
 
 describe("Config loading, herdr import & task model routing", () => {
   let agentDir: string;
@@ -112,6 +117,157 @@ describe("Config loading, herdr import & task model routing", () => {
         }),
       /Fallback model lists cannot be used with managed worktree/,
     );
+  });
+
+  it("selects one recon model for scout, the plan launch, and rex_agent", () => {
+    const scout = loadAgentDefinition("scout", { cwd: agentDir, agentDir });
+    assert.ok(scout);
+    assert.equal(scout.task, "recon");
+    assert.equal(scout.model, undefined);
+
+    const prompt = buildRexPlanPrompt("map the loader");
+    const reconLine = prompt.split("\n").find((line) => line.includes("**Recon**"));
+    assert.ok(reconLine);
+    assert.equal(reconLine.includes("agent: 'scout'"), true);
+    const writtenModel = reconLine.match(/model:\s*['"]([^'"]+)['"]/);
+    assert.equal(writtenModel, null);
+
+    const modelConfig: ModelConfig = {
+      agents: {},
+      tasks: { recon: ["prov/recon-model"] },
+      tasksThinking: { recon: "minimal" },
+    };
+    const surfaces = [
+      { name: "/rex-agent scout", explicitModel: undefined as string | undefined },
+      { name: "/rex-plan recon", explicitModel: writtenModel?.[1] },
+      { name: "rex_agent scout", explicitModel: undefined as string | undefined },
+    ];
+    const selected = surfaces.map((surface) => {
+      const plans = resolveRuntimePlans({
+        explicitModel: surface.explicitModel,
+        agentName: scout.name,
+        agentModel: scout.model,
+        agentThinking: scout.thinking,
+        agentTask: scout.task,
+        modelConfig,
+        parentModel: "parent/other",
+        parentThinking: "high",
+      });
+      return { name: surface.name, model: plans[0]?.model, thinking: plans[0]?.thinking };
+    });
+    assert.deepEqual(
+      selected.map((item) => item.model),
+      ["prov/recon-model", "prov/recon-model", "prov/recon-model"],
+    );
+    assert.deepEqual(
+      selected.map((item) => item.thinking),
+      ["minimal", "minimal", "minimal"],
+    );
+  });
+
+  it("does not treat task:recon as a literal model id", () => {
+    const modelConfig: ModelConfig = {
+      agents: { scout: "task:recon" },
+      tasks: { recon: ["prov/recon-model"] },
+      tasksThinking: { recon: "low" },
+    };
+    const fromFrontmatter = resolveRuntimePlans({
+      agentName: "scout",
+      agentModel: "task:recon",
+      modelConfig,
+      parentModel: "parent/other",
+      parentThinking: "high",
+    });
+    assert.equal(fromFrontmatter[0]?.model, "prov/recon-model");
+    assert.equal(fromFrontmatter[0]?.thinking, "low");
+    assert.notEqual(fromFrontmatter[0]?.model, "task:recon");
+
+    const fromAgents = resolveRuntimePlans({
+      agentName: "scout",
+      modelConfig,
+      parentModel: "parent/other",
+      parentThinking: "high",
+    });
+    assert.equal(fromAgents[0]?.model, "prov/recon-model");
+    assert.notEqual(fromAgents[0]?.model, "task:recon");
+  });
+
+  it("uses the parent model when a category has no configured models", () => {
+    const modelConfig: ModelConfig = {
+      agents: {},
+      tasks: {},
+      tasksThinking: { qa: "low", docs: "minimal" },
+    };
+    for (const category of ["qa", "docs"] as const satisfies readonly TaskCategory[]) {
+      const plans = resolveRuntimePlans({
+        explicitModel: `task:${category}`,
+        modelConfig,
+        parentModel: "parent/other",
+        parentThinking: "high",
+      });
+      assert.equal(plans[0]?.model, "parent/other");
+      assert.equal(plans[0]?.taskCategory, category);
+    }
+    assert.equal(
+      resolveRuntimePlans({
+        explicitModel: "task:qa",
+        modelConfig,
+        parentModel: "parent/other",
+        parentThinking: "high",
+      })[0]?.thinking,
+      "low",
+    );
+    assert.equal(
+      resolveRuntimePlans({
+        explicitModel: "task:docs",
+        modelConfig,
+        parentModel: "parent/other",
+        parentThinking: "high",
+      })[0]?.thinking,
+      "minimal",
+    );
+    for (const category of TASK_CATEGORIES) {
+      const plans = resolveRuntimePlans({
+        agentTask: category,
+        modelConfig: { agents: {}, tasks: {}, tasksThinking: {} },
+        parentModel: "parent/other",
+        parentThinking: "medium",
+      });
+      assert.equal(plans[0]?.model, "parent/other");
+    }
+  });
+
+  it("stops at a literal model before the role task category", () => {
+    const plans = resolveRuntimePlans({
+      agentModel: "literal/id",
+      agentThinking: "low",
+      agentTask: "recon",
+      modelConfig: {
+        agents: {},
+        tasks: { recon: ["prov/recon-model"] },
+        tasksThinking: { recon: "minimal" },
+      },
+      parentModel: "parent/other",
+      parentThinking: "high",
+    });
+    assert.equal(plans[0]?.model, "literal/id");
+    assert.equal(plans[0]?.thinking, "low");
+    assert.equal(plans[0]?.taskCategory, undefined);
+  });
+
+  it("does not use models.default for resolution", () => {
+    const plans = resolveRuntimePlans({
+      modelConfig: {
+        default: "default/hidden",
+        agents: {},
+        tasks: {},
+        tasksThinking: {},
+      },
+      parentModel: "parent/other",
+      parentThinking: "medium",
+    });
+    assert.equal(plans[0]?.model, "parent/other");
+    assert.equal(plans[0]?.source, "parent");
   });
 
   it("writes outcome ledger entries as single-line JSONL", () => {

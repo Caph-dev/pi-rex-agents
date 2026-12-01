@@ -180,6 +180,7 @@ export function writeWorktreePiSession(options: {
   modelId: string;
   thinkingLevel: string;
   taskText: string;
+  hintText?: string;
   sessionMode?: SubagentSessionMode;
   parentSessionFile?: string;
 }): WorktreePiSessionFile {
@@ -245,8 +246,63 @@ export function writeWorktreePiSession(options: {
       },
     });
   }
+  if (options.hintText && options.hintText.trim().length > 0) {
+    append({
+      type: "message",
+      message: {
+        role: "user",
+        content: [{ type: "text", text: options.hintText }],
+        timestamp: Date.parse(now),
+      },
+    });
+  }
   writeFileSync(file, `${lines.join("\n")}\n`, { mode: 0o600 });
   return { id, file };
+}
+
+export function appendSessionUserMessages(sessionFile: string, texts: readonly string[]): void {
+  const now = new Date().toISOString();
+  let lines: string[] = [];
+  if (existsSync(sessionFile)) {
+    lines = readFileSync(sessionFile, "utf8")
+      .split(/\r?\n/)
+      .filter((line) => line.trim().length > 0);
+  }
+  if (lines.length === 0) {
+    lines.push(
+      JSON.stringify({
+        type: "session",
+        version: 3,
+        id: randomUUID(),
+        timestamp: now,
+      }),
+    );
+  }
+  const used = new Set<string>();
+  let parentId = lastTreeId(lines, used);
+  let wrote = false;
+  for (const text of texts) {
+    if (!text.trim()) continue;
+    const nextId = entryId(used);
+    lines.push(
+      JSON.stringify({
+        type: "message",
+        id: nextId,
+        parentId,
+        timestamp: now,
+        message: {
+          role: "user",
+          content: [{ type: "text", text }],
+          timestamp: Date.parse(now),
+        },
+      }),
+    );
+    parentId = nextId;
+    wrote = true;
+  }
+  if (!wrote) return;
+  mkdirSync(dirname(sessionFile), { recursive: true, mode: 0o700 });
+  writeFileSync(sessionFile, `${lines.join("\n")}\n`, { mode: 0o600 });
 }
 
 export function getArtifactDir(options: {

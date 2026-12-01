@@ -10,7 +10,7 @@ The package registers the `rex_agents` tool namespace. The aliases are `rex` and
 
 ## What the package does
 
-`agents/` contains four roles. `scout` reads the tree and does not edit. `reviewer` reads a diff and does not edit. `worker` edits and can run tests. `planner` stays open in its block until it calls `rex_agent_done`. A file in the project, or in the global agent directory, replaces a bundled role of the same name.
+`agents/` contains four roles. `scout` reads the tree and does not edit. `reviewer` reads a diff and does not edit. `worker` edits and can run tests. `planner` stays open in its block until it calls `rex_agent_done` or you run `/rex-done`. A file in the project, or in the global agent directory, replaces a bundled role of the same name.
 
 A child without a worktree opens in the current Rex session. The default `panes.mode` is `grouped`. Those children share a window labeled **Agents**. That window holds at most `panes.maxPerTab` blocks. The default is 4. When every **Agents** window already holds that many blocks, the next child opens another **Agents** window.
 
@@ -18,7 +18,7 @@ A child that writes in parallel with another writer needs its own Git worktree. 
 
 `model` accepts a single `provider/model-id`, a `task:` category, or a comma-separated fallback list. The categories are `coding`, `review`, `recon`, `qa`, `architecture`, and `docs`. `rex_agent_cancel` records the cancel before it stops the child. A fallback model does not start.
 
-Set `persistent` to `true` to keep one child open across tasks. `rex_agent_send` sends the next prompt only while that specialist is idle. `rex_agent_stop` closes it. At most `persistent.maxAgents` specialists stay open. The default is 3.
+`mode` is `task`, `interactive`, or `specialist`. The default is `task`. A task child exits and returns the result to the parent. An interactive child stays open until `/rex-done`, and the result returns to the parent. Set `mode` to `specialist` to keep one child open across tasks. `rex_agent_send` sends the next prompt only while that specialist is idle. `rex_agent_stop` closes it. At most `persistent.maxAgents` specialists stay open. The default is 3. `persistent` and `interactive` still launch a child, and the result includes one deprecation line.
 
 `accept.run` is a shell command. The child runs it in bash before it finishes. A non-zero exit is sent back to the child. The child may retry up to two times. The parent runs the same command again in the child directory only after a completed result. The default timeout is 120000 ms.
 
@@ -78,7 +78,7 @@ pi install .
 
 After `pi install .`, `pi list` includes the package directory. `pi remove .` removes that install. Add `--local` to write `.pi/settings.json` instead of `~/.pi/agent/settings.json`.
 
-`task:` categories are empty until you write them. A launch that asks for `task:coding` fails with `No models configured for task:coding` until the next section is done.
+`task:` categories can be empty. A launch that names an empty category uses the parent session's model. `qa` and `docs` are valid categories, and neither has a bundled role.
 
 ## Write the config file
 
@@ -160,9 +160,9 @@ Replace each `<provider>/<model-id>` with an id from the `/rex-init` preview, or
 }
 ```
 
-When a launch sets `model`, that value wins. `task:<category>` uses `models.tasks.<category>`. When the registry returns models, ids missing from that list are dropped. If none remain, the launch fails. A comma-separated list is a fallback list. A worktree launch rejects that list. When `model` is omitted, the launch checks four places in order. It uses the role's `model` field, then `models.agents.<role>`, then `models.default`, then the parent session's model.
+When a launch sets `model`, that value wins. `task:<category>` uses `models.tasks.<category>`. Any other model string is a model id. When the registry returns models, ids missing from that list are dropped. If none remain, the launch fails. A comma-separated list is a fallback list. A worktree launch rejects that list. When `model` is omitted, the launch checks the role's `model` field, then `models.agents.<role>`, then the role's `task` category, then the parent session's model. A `task:` value in the role file or in `models.agents` reads `models.tasks` too. An empty category uses the parent model. `models.default` is not part of this order.
 
-Thinking uses the launch argument when you pass one. Otherwise it uses `models.tasksThinking` for that category, then the role's `thinking`, then the parent's thinking level. A model entry with `reasoning` set to `false` forces `off`, unless the launch passed `thinking` itself.
+Thinking uses the launch argument when you pass one. Otherwise it uses `models.tasksThinking` for the category selected above, then the role's `thinking`, then the parent's thinking level. A model entry with `reasoning` set to `false` forces `off`, unless the launch passed `thinking` itself.
 
 Malformed JSON throws `Malformed JSON in` plus the path. A value of the wrong type throws `Invalid config in` plus the path. An unknown top-level key is ignored.
 
@@ -196,11 +196,11 @@ Start `scout`:
 /rex-agent scout Map where rex-agents config is loaded, and quote the function names.
 ```
 
-The notification looks like `Started Rex subagent "scout" (<id>) using <model> [<thinking>] in block <blockId>.` An **Agents** window gains a block labeled `scout`. When the scout finishes, the parent receives `rex_agent_result`. `scout` sets `auto-exit: true`. With `behavior.closeOnDone` left at `true`, the child session then shuts down.
+The notification looks like `Started Rex subagent "scout" (<id>) using <model> [<thinking>] in block <blockId>.` An **Agents** window gains a block labeled `scout`. When the scout finishes, the parent receives `rex_agent_result`. `scout` sets `task` to `recon` and `auto-exit` to `true`. That maps to `mode` `task`, so the child exits. With `behavior.closeOnDone` left at `true`, the child session then shuts down.
 
 `/rex-agent` with no task notifies `Usage: /rex-agent <role> <task>  (or /rex-agent list)`. An unknown role notifies `Role "<name>" not found`.
 
-`worker` and `reviewer` also auto-exit. `planner` sets `auto-exit: false` and `session-mode: lineage-only`. Its block stays open. The new session file records the parent session path. It does not copy the parent transcript. When you accept the plan, ask the planner to call `rex_agent_done`.
+`worker` sets `task` to `coding`. `reviewer` sets `task` to `review`. Both exit. `planner` sets `task` to `architecture`, `auto-exit` to `false`, and `session-mode` to `lineage-only`. That maps to `mode` `interactive`. Its block stays open. The new session file records the parent session path. It does not copy the parent transcript. When you accept the plan, run `/rex-done` in that block or ask the planner to call `rex_agent_done`.
 
 To require a check on a worker, ask the parent to pass `accept`. The command runs in the child directory:
 
@@ -216,7 +216,7 @@ To require a check on a worker, ask the parent to pass `accept`. The command run
 
 ### Run /rex-plan
 
-`/rex-plan` needs the task lists from the config file. Otherwise the parent calls `task:recon` and that call errors.
+`/rex-plan` asks for a scout and does not pass `model`. Scout's category is `recon`, so the scout uses `models.tasks.recon` when that list exists. An empty list uses the parent model.
 
 ```text
 /rex-plan Add a tested timeout to the config loader.
@@ -230,7 +230,7 @@ The parent model receives a prompt with four phases. Scout maps the code. The pl
 /rex-iterate Fix the typo in the usage heading.
 ```
 
-The parent model is told to call `rex_agent` with `name` `iterate`, `fork` `true`, and `interactive` `true`. `fork` copies the parent transcript into the child session. `interactive` suppresses the parent's stall notice and the hang notice. The child stays open for follow-up typing in that block.
+The parent model is told to call `rex_agent` with `name` `iterate`, `fork` `true`, and `mode` `interactive`. `fork` copies the parent transcript into the child session. The mode hint and the accept hint are a second user message in that session. `interactive` suppresses the parent's stall notice and the hang notice. The child stays open until `/rex-done`. The result returns to the parent. After 5 minutes idle, the parent receives one reminder. The next reminder waits until the child is active again and then idle for another 5 minutes.
 
 ### Open a Git worktree
 
@@ -240,7 +240,7 @@ Run this from a Git checkout. The branch name must be new.
 /rex-worktree feat/readme-zh Translate the usage section.
 ```
 
-The notification looks like `Opened worktree "feat/readme-zh" at <path> in Rex session <sessionId>.` Rex creates a session for that worktree. The child is forked and interactive. If you omit the task, the child is told to continue the current task, run tests, commit locally, and not push or merge.
+The notification looks like `Opened worktree "feat/readme-zh" at <path> in Rex session <sessionId>.` Rex creates a session for that worktree. The child is forked and `mode` is `interactive`. The process arguments are `pi --session` and the session id. If you omit the task, the child is told to continue the current task, run tests, commit locally, and not push or merge.
 
 ```text
 /rex-worktree list
@@ -298,19 +298,19 @@ command: my-agent --model {model} --cwd {cwd} {task}
 Report defects with file paths.
 ```
 
-`thinking` is `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. `session-mode` is `standalone`, `lineage-only`, or `fork`. A launch can override that with `fork` `true` or `false`. `system-prompt-mode` is `append` or `replace`. `deny-tools` is a comma-separated list removed from the child. `disable-model-invocation: true` hides the role from `/rex-agent list` and from `rex_agent_list`.
+`task` is `coding`, `review`, `recon`, `qa`, `architecture`, or `docs`. `thinking` is `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. `session-mode` is `standalone`, `lineage-only`, or `fork`. A launch can override that with `fork` `true` or `false`. `system-prompt-mode` is `append` or `replace`. `deny-tools` is a comma-separated list removed from the child. `disable-model-invocation: true` hides the role from `/rex-agent list` and from `rex_agent_list`. A role's `auto-exit` and `interactive` still map to `mode`. `auto-exit` `true` maps to `task`. `auto-exit` `false` or `interactive` `true` maps to `interactive`. A launch `mode` wins.
 
 `resumeSessionId` on `rex_agent` is passed to `claude --resume` when the role's `cli` is `claude`.
 
 ### Send the next task to a specialist
 
-Ask the parent to start a persistent child. `notify` allows `rex_agent_notify` inside that child. Notices arrive in the parent as `rex_agent_status`. The parent skips a notice that arrives sooner than `persistent.noticeMinIntervalMs` (the default is 5000) or after `persistent.maxNotices` notices (the default is 50).
+Ask the parent to start a child with `mode` set to `specialist`. `notify` allows `rex_agent_notify` inside that child. Notices arrive in the parent as `rex_agent_status`. The parent skips a notice that arrives sooner than `persistent.noticeMinIntervalMs` (the default is 5000) or after `persistent.maxNotices` notices (the default is 50). `persistent` set to `true` still maps to `specialist` and adds one deprecation line to the launch result.
 
 ```json
 {
   "name": "docs",
   "agent": "worker",
-  "persistent": true,
+  "mode": "specialist",
   "notify": true,
   "task": "Keep the README usage section accurate."
 }
@@ -339,7 +339,7 @@ Pass `id`, or pass `name` when only one running child uses that name. If both ar
 
 `rex_agent_ping` is a child tool. An ordinary child exits after the ping, and the parent can resume it with `rex_agent_resume`. A specialist stays open and waits for `rex_agent_send`.
 
-A non-interactive child that looks stalled sends `rex_agent_status`. The same channel sends one hang notice after `supervision.hangWarningMinutes` (the default is 15). Interactive children, including `/rex-iterate` and `/rex-worktree`, do not send those notices.
+A non-interactive child that looks stalled sends `rex_agent_status`. The same channel sends one hang notice after `supervision.hangWarningMinutes` (the default is 15). Interactive children, including `/rex-iterate` and `/rex-worktree`, do not send those notices. An interactive child that stays idle for 5 minutes sends one reminder on that channel. The next reminder waits until the child is active again and then idle for another 5 minutes.
 
 ## Configuration keys
 
@@ -355,7 +355,7 @@ Defaults match `defaultRexAgentsConfig` and [`config.json.example`](config.json.
 - `panes.maxPerTab` defaults to `4`. The minimum is 1. It caps blocks in one **Agents** window.
 - `behavior.closeOnDone` defaults to `true`. A launch can override it with `closeOnDone`. The child can override it again with `close` on `rex_agent_done`.
 - `behavior.separateChildSessions` defaults to `false`. `true` puts child `.jsonl` files in a `rex-agents` directory under the parent session directory.
-- `models.default` is optional. It is the model used when no launch, role, or per-role model is set.
+- `models.default` is optional. Launch resolution does not read it. The parent session model is the last fallback.
 - `models.agents` maps a role name to one `provider/model-id`.
 - `models.tasks` maps each category to an array of model ids.
 - `models.tasksThinking` maps each category to a thinking level.

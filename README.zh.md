@@ -10,7 +10,7 @@
 
 ## 这个包做什么
 
-`agents/` 里有四个 role（角色）。`scout` 只读代码树，不改文件。`reviewer` 只读 diff，不改文件。`worker` 改代码，也可以跑测试。`planner` 会留在自己的 block 里，直到它调用 `rex_agent_done`。项目里的同名文件，或全局 agent 目录里的同名文件，会替换包内的 role。
+`agents/` 里有四个 role（角色）。`scout` 只读代码树，不改文件。`reviewer` 只读 diff，不改文件。`worker` 改代码，也可以跑测试。`planner` 会留在自己的 block 里，直到它调用 `rex_agent_done`，或你运行 `/rex-done`。项目里的同名文件，或全局 agent 目录里的同名文件，会替换包内的 role。
 
 没有 worktree 的 child 开在当前 Rex 会话里。`panes.mode` 的默认值是 `grouped`。这些 child 共用一个标题为 **Agents** 的窗口。这个窗口最多放 `panes.maxPerTab` 个 block。默认是 4。每个 **Agents** 窗口都已经放满时，下一个 child 会再开一个 **Agents** 窗口。
 
@@ -18,7 +18,7 @@
 
 `model` 可以是单个 `provider/model-id`，可以是 `task:` 类别，也可以是逗号分隔的回退列表。类别是 `coding`、`review`、`recon`、`qa`、`architecture`、`docs`。`rex_agent_cancel` 先记下取消，再结束 child。回退模型不会启动。
 
-把 `persistent` 设为 `true`，可以让同一个 child 跨任务保持打开。这种 child 在代码里叫 persistent specialist。`rex_agent_send` 只在它空闲时送出下一条提示。`rex_agent_stop` 关闭它。同时打开的 specialist 不超过 `persistent.maxAgents`。默认是 3。
+`mode` 取 `task`、`interactive` 或 `specialist`。默认是 `task`。`task` 会退出，并把结果交回 parent。`interactive` 保持打开，直到 `/rex-done`，结果交回 parent。把 `mode` 设为 `specialist`，可以让同一个 child 跨任务保持打开。`rex_agent_send` 只在它空闲时送出下一条提示。`rex_agent_stop` 关闭它。同时打开的 specialist 不超过 `persistent.maxAgents`。默认是 3。`persistent` 和 `interactive` 仍然可以启动 child，结果里会多一行弃用说明。
 
 `accept.run` 是一条 shell 命令。child 在结束前用 bash 执行它。非零退出会送回 child。child 最多重试两次。只有结果为完成时，parent 才在 child 的目录里再执行同一条命令。默认超时是 120000 毫秒。
 
@@ -78,7 +78,7 @@ pi install .
 
 `pi install .` 之后，`pi list` 会列出这个包目录。`pi remove .` 移除这次安装。加上 `--local` 会写入 `.pi/settings.json`，而不是 `~/.pi/agent/settings.json`。
 
-在你写入之前，`task:` 类别是空的。请求 `task:coding` 的启动会失败，错误是 `No models configured for task:coding`。先完成下一节。
+`task:` 类别可以是空的。启动点名一个空类别时，使用 parent session 的当前模型。`qa` 和 `docs` 仍是合法类别，没有内置 role。
 
 ## 写入配置文件
 
@@ -160,9 +160,9 @@ cp config.json.example ~/.pi/agent/rex-agents/config.json
 }
 ```
 
-启动时如果设置了 `model`，以它为准。`task:<category>` 使用 `models.tasks.<category>`。注册表返回了模型时，不在该列表中的 id 会被丢掉。一个都不剩时，这次启动失败。逗号分隔的列表是回退列表。worktree 启动会拒绝这种列表。省略 `model` 时，按四个位置依次查找。先用 role 的 `model` 字段，然后是 `models.agents.<role>`，然后是 `models.default`，最后是 parent session 当前模型。
+启动时如果设置了 `model`，以它为准。`task:<category>` 使用 `models.tasks.<category>`。其他字符串是字面模型 id。注册表返回了模型时，不在该列表中的 id 会被丢掉。一个都不剩时，这次启动失败。逗号分隔的列表是回退列表。worktree 启动会拒绝这种列表。省略 `model` 时，先用 role 的 `model` 字段，然后是 `models.agents.<role>`，然后是 role 的 `task` 类别，最后是 parent session 当前模型。role 文件和 `models.agents` 里的 `task:` 同样读取 `models.tasks`。类别没有配置模型时，用 parent 模型。`models.default` 不参与这次选择。
 
-传了 thinking 参数时用该参数。否则使用该类别的 `models.tasksThinking`，然后是 role 的 `thinking`，然后是 parent 的 thinking 级别。模型信息里 `reasoning` 为 `false` 时，级别会被改成 `off`，除非这次启动自己传了 `thinking`。
+传了 thinking 参数时用该参数。否则使用上面选中类别的 `models.tasksThinking`，然后是 role 的 `thinking`，然后是 parent 的 thinking 级别。模型信息里 `reasoning` 为 `false` 时，级别会被改成 `off`，除非这次启动自己传了 `thinking`。
 
 JSON 格式错误会抛出 `Malformed JSON in` 加路径。类型错误会抛出 `Invalid config in` 加路径。未知的顶层键会被忽略。
 
@@ -196,11 +196,11 @@ child 可以再启动 child，直到 `spawning.maxDepth`。默认是 3。超过�
 /rex-agent scout Map where rex-agents config is loaded, and quote the function names.
 ```
 
-通知类似 `Started Rex subagent "scout" (<id>) using <model> [<thinking>] in block <blockId>.`。**Agents** 窗口里会出现一个标题为 `scout` 的 block。scout 结束后，parent 收到 `rex_agent_result`。`scout` 设置了 `auto-exit: true`。`behavior.closeOnDone` 保持 `true` 时，child 会话随后关闭。
+通知类似 `Started Rex subagent "scout" (<id>) using <model> [<thinking>] in block <blockId>.`。**Agents** 窗口里会出现一个标题为 `scout` 的 block。scout 结束后，parent 收到 `rex_agent_result`。`scout` 的 `task` 是 `recon`，`auto-exit` 是 `true`。这映射到 `mode` `task`，所以 child 会退出。`behavior.closeOnDone` 保持 `true` 时，child 会话随后关闭。
 
 `/rex-agent` 不带任务时，通知是 `Usage: /rex-agent <role> <task>  (or /rex-agent list)`。未知 role 的通知是 `Role "<name>" not found`。
 
-`worker` 和 `reviewer` 也会自动退出。`planner` 设置 `auto-exit: false` 和 `session-mode: lineage-only`。它的 block 保持打开。新会话文件记下 parent session 路径。它不复制 parent 对话记录。你接受计划后，让 planner 调用 `rex_agent_done`。
+`worker` 的 `task` 是 `coding`。`reviewer` 的 `task` 是 `review`。它们都会退出。`planner` 的 `task` 是 `architecture`，`auto-exit` 是 `false`，`session-mode` 是 `lineage-only`。这映射到 `mode` `interactive`。它的 block 保持打开。新会话文件记下 parent session 路径。它不复制 parent 对话记录。你接受计划后，在那个 block 里运行 `/rex-done`，或让 planner 调用 `rex_agent_done`。
 
 要给 worker 加一道检查，让 parent 传入 `accept`。命令在 child 的目录里执行：
 
@@ -216,7 +216,7 @@ child 可以再启动 child，直到 `spawning.maxDepth`。默认是 3。超过�
 
 ### 运行 /rex-plan
 
-`/rex-plan` 需要配置文件里的任务列表。否则 parent 会调用 `task:recon`，而那次调用会报错。
+`/rex-plan` 会请求 scout，并且不传 `model`。scout 的类别是 `recon`。`models.tasks.recon` 有模型时用那个列表。列表为空时使用 parent 模型。
 
 ```text
 /rex-plan Add a tested timeout to the config loader.
@@ -230,7 +230,7 @@ parent 模型收到一段含四个阶段的提示。scout 摸清代码。planner
 /rex-iterate Fix the typo in the usage heading.
 ```
 
-parent 模型被要求调用 `rex_agent`，其中 `name` 为 `iterate`，`fork` 为 `true`，`interactive` 为 `true`。`fork` 把 parent 对话记录复制进 child 会话。`interactive` 关掉 parent 的停滞通知和长时间运行通知。child 保持打开，你可以在那个 block 里继续输入。
+parent 模型被要求调用 `rex_agent`，其中 `name` 为 `iterate`，`fork` 为 `true`，`mode` 为 `interactive`。`fork` 把 parent 对话记录复制进 child 会话。模式提示和 accept 提示作为会话里的第二条用户消息补上。`interactive` 关掉 parent 的停滞通知和长时间运行通知。child 保持打开，直到 `/rex-done`。结果回到 parent。空闲 5 分钟后，parent 收到一条提醒。下一条提醒要等 child 再次活跃，然后再空闲 5 分钟。
 
 ### 打开一个 Git worktree
 
@@ -240,7 +240,7 @@ parent 模型被要求调用 `rex_agent`，其中 `name` 为 `iterate`，`fork` 
 /rex-worktree feat/readme-zh Translate the usage section.
 ```
 
-通知类似 `Opened worktree "feat/readme-zh" at <path> in Rex session <sessionId>.`。Rex 为这个 worktree 创建一个会话。child 是 fork 出来的，并且是 interactive。省略任务时，child 会被告知继续当前任务、运行测试、在本地提交，并且不要 push 或 merge。
+通知类似 `Opened worktree "feat/readme-zh" at <path> in Rex session <sessionId>.`。Rex 为这个 worktree 创建一个会话。child 是 fork 出来的，`mode` 是 `interactive`。进程参数是 `pi --session` 和会话 id。省略任务时，child 会被告知继续当前任务、运行测试、在本地提交，并且不要 push 或 merge。
 
 ```text
 /rex-worktree list
@@ -298,19 +298,19 @@ command: my-agent --model {model} --cwd {cwd} {task}
 Report defects with file paths.
 ```
 
-`thinking` 取 `off`、`minimal`、`low`、`medium`、`high`、`xhigh` 或 `max`。`session-mode` 取 `standalone`、`lineage-only` 或 `fork`。启动时可以用 `fork` 的 `true` 或 `false` 覆盖它。`system-prompt-mode` 取 `append` 或 `replace`。`deny-tools` 是从 child 移除的逗号分隔列表。`disable-model-invocation: true` 会把这个 role 从 `/rex-agent list` 和 `rex_agent_list` 里隐藏。
+`task` 取 `coding`、`review`、`recon`、`qa`、`architecture` 或 `docs`。`thinking` 取 `off`、`minimal`、`low`、`medium`、`high`、`xhigh` 或 `max`。`session-mode` 取 `standalone`、`lineage-only` 或 `fork`。启动时可以用 `fork` 的 `true` 或 `false` 覆盖它。`system-prompt-mode` 取 `append` 或 `replace`。`deny-tools` 是从 child 移除的逗号分隔列表。`disable-model-invocation: true` 会把这个 role 从 `/rex-agent list` 和 `rex_agent_list` 里隐藏。role 的 `auto-exit` 和 `interactive` 仍映射到 `mode`。`auto-exit` 为 `true` 映射到 `task`。`auto-exit` 为 `false` 或 `interactive` 为 `true` 映射到 `interactive`。启动参数 `mode` 优先。
 
 role 的 `cli` 为 `claude` 时，`rex_agent` 的 `resumeSessionId` 会传给 `claude --resume`。
 
 ### 给 specialist 发送下一个任务
 
-让 parent 启动一个 persistent child。`notify` 允许这个 child 内部使用 `rex_agent_notify`。通知以 `rex_agent_status` 到达 parent。间隔短于 `persistent.noticeMinIntervalMs` 的通知会被 parent 跳过，默认是 5000 毫秒。超过 `persistent.maxNotices` 条之后也会被跳过，默认是 50。
+让 parent 启动 `mode` 为 `specialist` 的 child。`notify` 允许这个 child 内部使用 `rex_agent_notify`。通知以 `rex_agent_status` 到达 parent。间隔短于 `persistent.noticeMinIntervalMs` 的通知会被 parent 跳过，默认是 5000 毫秒。超过 `persistent.maxNotices` 条之后也会被跳过，默认是 50。`persistent` 为 `true` 仍映射到 `specialist`，并在启动结果里加一行弃用说明。
 
 ```json
 {
   "name": "docs",
   "agent": "worker",
-  "persistent": true,
+  "mode": "specialist",
   "notify": true,
   "task": "Keep the README usage section accurate."
 }
@@ -339,7 +339,7 @@ role 的 `cli` 为 `claude` 时，`rex_agent` 的 `resumeSessionId` 会传给 `c
 
 `rex_agent_ping` 是 child 工具。普通 child 在 ping 之后退出，parent 可以用 `rex_agent_resume` 恢复它。specialist 保持打开，并等待 `rex_agent_send`。
 
-看起来停滞的非 interactive child 会发送 `rex_agent_status`。同一通道会在 `supervision.hangWarningMinutes` 之后发送一条长时间运行通知，默认是 15 分钟。interactive child 不发送这些通知，包括 `/rex-iterate` 和 `/rex-worktree` 启动的 child。
+看起来停滞的非 interactive child 会发送 `rex_agent_status`。同一通道会在 `supervision.hangWarningMinutes` 之后发送一条长时间运行通知，默认是 15 分钟。interactive child 不发送这些通知，包括 `/rex-iterate` 和 `/rex-worktree` 启动的 child。interactive child 空闲 5 分钟后，同一通道发送一条提醒。下一条提醒要等 child 再次活跃，然后再空闲 5 分钟。
 
 ## 配置项
 
@@ -355,7 +355,7 @@ role 的 `cli` 为 `claude` 时，`rex_agent` 的 `resumeSessionId` 会传给 `c
 - `panes.maxPerTab` 默认为 `4`。最小是 1。它限制一个 **Agents** 窗口里的 block 数。
 - `behavior.closeOnDone` 默认为 `true`。单次启动可以用 `closeOnDone` 覆盖。child 还可以在 `rex_agent_done` 上用 `close` 再覆盖一次。
 - `behavior.separateChildSessions` 默认为 `false`。`true` 时，child 的 `.jsonl` 放在 parent 会话目录下的 `rex-agents` 目录里。
-- `models.default` 可选。启动、role、按 role 的模型都没有设置时使用它。
+- `models.default` 可选。启动解析不读取它。最后的回退是 parent session 的模型。
 - `models.agents` 把 role 名映射到一个 `provider/model-id`。
 - `models.tasks` 把每个类别映射到模型 id 数组。
 - `models.tasksThinking` 把每个类别映射到一个 thinking 级别。

@@ -9,8 +9,6 @@ import {
   discoverVisibleAgents,
   loadAgentDefinition,
   resolveDenyTools,
-  resolveEffectiveAutoExit,
-  resolveEffectiveInteractive,
 } from "../../src/core/catalog.ts";
 import {
   allocateChildSessionFile,
@@ -62,6 +60,30 @@ describe("Catalog precedence, legacy alias mapping & session launch policy", () 
     assert.equal(all.find((a) => a.name === "worker")?.source, "project");
   });
 
+  it("binds bundled roles to recon, coding, review, and architecture", () => {
+    const expected = {
+      scout: "recon",
+      worker: "coding",
+      reviewer: "review",
+      planner: "architecture",
+    } as const;
+    for (const [name, task] of Object.entries(expected)) {
+      const def = loadAgentDefinition(name, { cwd: projectDir, agentDir });
+      assert.equal(def?.task, task);
+    }
+  });
+
+  it("rejects an unknown task category in role frontmatter", () => {
+    writeFileSync(
+      join(projectDir, ".pi", "agents", "broken.md"),
+      "---\nname: broken\ntask: shipping\n---\nBody\n",
+    );
+    assert.throws(
+      () => loadAgentDefinition("broken", { cwd: projectDir, agentDir }),
+      /Unknown task category "shipping"/,
+    );
+  });
+
   it("maps spawning:false and legacy subagent* deny-tools aliases to rex_agent* names", () => {
     const deniedAll = resolveDenyTools({ spawning: false });
     for (const tool of PARENT_ORCHESTRATION_TOOLS) {
@@ -75,21 +97,6 @@ describe("Catalog precedence, legacy alias mapping & session launch policy", () 
     assert.equal(deniedAliases.has("rex_agent_resume"), true);
     assert.equal(deniedAliases.has("rex_worktree_remove"), true);
     assert.equal(deniedAliases.has("custom_tool"), true);
-
-    assert.equal(
-      resolveEffectiveInteractive({
-        agentDefs: { autoExit: true },
-        effectiveAutoExit: resolveEffectiveAutoExit({ agentDefs: { autoExit: true } }),
-      }),
-      false,
-    );
-    assert.equal(
-      resolveEffectiveInteractive({
-        agentDefs: { autoExit: false },
-        effectiveAutoExit: false,
-      }),
-      true,
-    );
   });
 
   it("round-trips launch policy sidecar and fails closed when missing or corrupted", () => {

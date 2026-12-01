@@ -4,6 +4,7 @@ import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { RexAgentsConfig } from "../core/config.ts";
 import { oneLine } from "../core/host-text.ts";
 import { projectLifecycle } from "../core/lifecycle.ts";
+import { INTERACTIVE_FINISH_LINE } from "../core/mode.ts";
 import type { RunningSubagent, SubagentRuntimeState } from "../core/runner.ts";
 
 export const REX_WIDGET_ID = "rex-agents";
@@ -142,6 +143,14 @@ export function renderSubagentWidgetLines(
       truncateToWidth(rowInner, innerWidth, "…") +
       theme.fg(borderColor, " │");
     lines.push(truncateToWidth(line, width));
+  }
+
+  if (subagents.some((run) => run.mode === "interactive")) {
+    const note = truncateToWidth(INTERACTIVE_FINISH_LINE, innerWidth, "…");
+    const gap = Math.max(0, innerWidth - visibleWidth(note));
+    const noteLine =
+      theme.fg(borderColor, "│ ") + note + " ".repeat(gap) + theme.fg(borderColor, " │");
+    lines.push(truncateToWidth(noteLine, width));
   }
 
   lines.push(buildWidgetFooterLine(width, activeCount, theme));

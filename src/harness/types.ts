@@ -1,5 +1,6 @@
 import type { AgentDefinition, SubagentSessionMode } from "../core/catalog.ts";
 import type { CompletionResult } from "../core/completion.ts";
+import type { AgentMode } from "../core/mode.ts";
 import type { RuntimeAttemptPlan } from "../core/routing.ts";
 import type { PiToolPolicy } from "../core/session.ts";
 import type { ThinkingLevel } from "../core/config.ts";
@@ -17,6 +18,7 @@ export interface SubagentLaunchContext {
   subagentSessionFile: string;
   effectiveCwd: string;
   localAgentDir?: string;
+  mode: AgentMode;
   effectiveAutoExit: boolean;
   effectiveInteractive: boolean;
   closeOnDone: boolean;

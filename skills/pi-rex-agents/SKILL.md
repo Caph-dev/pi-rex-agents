@@ -11,7 +11,7 @@ Use the `rex_agents` tool namespace (`rex_agent`, `rex_agent_list`, `rex_agent_i
 
 1. **Async delegation, never poll**: `rex_agent` returns immediately with an `id`, Rex `sessionId`, and `blockId`. Do NOT sleep or poll in a loop — completion arrives automatically as a `rex_agent_result` message.
 2. **Choose models intentionally**:
-   - Use `model: "task:<category>"` (`coding`, `review`, `recon`, `qa`, `architecture`, `docs`) once initialized via `/rex-init`.
+   - Use `model: "task:<category>"` (`coding`, `review`, `recon`, `qa`, `architecture`, `docs`) once initialized via `/rex-init`. Bundled roles already set `task`: scout is recon, worker is coding, reviewer is review, planner is architecture. Omit `model` to use that category.
    - Or pass an explicit `provider/model-id` (or comma-separated fallback list for non-worktree runs) and `thinking` (`minimal`/`low` for recon, `medium` for coding, `high`/`xhigh` for review & architecture).
    - For independent cross-family review, select a model from a different provider/family than the author.
 3. **Parallel writes require isolated worktrees**:
@@ -24,7 +24,7 @@ Use the `rex_agents` tool namespace (`rex_agent`, `rex_agent_list`, `rex_agent_i
    - `rex_agent_interrupt({ id | name })`: sends Escape to stop the current turn while keeping the Pi session open.
    - `rex_agent_cancel({ id | name })`: records terminal cancel intent first (blocking fallbacks), terminates the ordinary run, and delivers one cancelled result.
    - `rex_agent_resume({ sessionPath, message, autoExit })`: resumes a prior Pi child session with its saved `.policy.json` tool restrictions (refuses managed worktree sessions; continue those in their retained Rex session).
-   - `rex_agent_send` / `rex_agent_stop`: sequential task dispatch and graceful shutdown for `persistent: true` specialists.
+   - `rex_agent_send` / `rex_agent_stop`: sequential task dispatch and graceful shutdown for `mode: "specialist"`. `mode: "task"` returns the result and exits. `mode: "interactive"` stays open until `/rex-done`. `persistent` and `interactive` are deprecated aliases.
 
 ## Slash Commands
 
