@@ -376,6 +376,7 @@ export interface RunnerDependencies {
   surface: RexSurfaceProvider;
   childEntryPath: string;
   agentDir?: string;
+  refreshConfig?: () => void;
 }
 
 function buildRoleAndHints(options: {
@@ -490,6 +491,7 @@ export async function launchSubagent(
   error?: string;
   deprecation?: string;
 }> {
+  deps.refreshConfig?.();
   const depth = getCurrentDepth();
   if (depth >= deps.config.spawning.maxDepth) {
     throw new Error(
@@ -1562,6 +1564,7 @@ export async function resumeSubagent(
   rexSessionId: string;
   blockId: string;
 }> {
+  deps.refreshConfig?.();
   const sessionPath = input.sessionPath.trim();
   if (!existsSync(sessionPath)) {
     throw new Error(`Session file does not exist: ${sessionPath}`);

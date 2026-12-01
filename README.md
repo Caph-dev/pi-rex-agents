@@ -86,7 +86,7 @@ The config file is `$PI_CODING_AGENT_DIR/rex-agents/config.json`. When `PI_CODIN
 
 If that file is missing, the extension reads [`config.json.example`](config.json.example) and does not create the user file. The example has empty task lists.
 
-`/rex-init` applies its write to the current session. A hand edit is read the next time Pi loads the extension. Start Pi again after you edit the file yourself.
+`/rex-init` applies its write to the current session. A hand edit is read before the next child launch.
 
 ### Draft models with /rex-init
 

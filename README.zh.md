@@ -86,7 +86,7 @@ pi install .
 
 如果这个文件不存在，扩展读取 [`config.json.example`](config.json.example)，并且不创建用户文件。示例里的任务列表是空的。
 
-`/rex-init` 的写入会作用到当前会话。手改的文件要等 Pi 下次加载扩展时才读入。自己改完文件后，重新启动 Pi。
+`/rex-init` 的写入会作用到当前会话。手改的文件在下一次启动 child 之前重新读入。
 
 ### 用 /rex-init 起草模型
 

@@ -1,13 +1,15 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ToolNamespace } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
 import { discoverVisibleAgents } from "../core/catalog.ts";
 import {
+  getRexAgentsConfigPath,
   loadRexAgentsConfig,
   resolveAgentConfigDir,
   writeTaskModelsConfig,
+  type LoadedRexConfig,
   type RexAgentsConfig,
   type TaskCategory,
 } from "../core/config.ts";
@@ -191,7 +193,17 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
   return function rexAgentsExtension(pi: ExtensionAPI): void {
     const agentDir = options.agentDir ?? resolveAgentConfigDir();
     const examplePath = options.configExamplePath ?? DEFAULT_CONFIG_EXAMPLE_PATH;
-    let config = options.config ?? loadRexAgentsConfig({ agentDir, examplePath });
+    const loaded = options.config
+      ? {
+          path: getRexAgentsConfigPath(agentDir),
+          mtimeMs: null,
+          error: null,
+          config: options.config,
+        }
+      : loadRexAgentsConfig({ agentDir, examplePath });
+    const config = loaded.config;
+    let configFile: LoadedRexConfig = { ...loaded, config };
+    const watchFile = options.config === undefined;
 
     const surface =
       options.surface ??
@@ -199,6 +211,48 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
         allowOutsideRex: config.rex.allowOutsideRex,
         resumeWorktrees: config.rex.resumeWorktrees,
       });
+
+    const adopt = (next: RexAgentsConfig): void => {
+      Object.assign(config, next);
+      surface.allowOutsideRex = config.rex.allowOutsideRex;
+      surface.resumeWorktrees = config.rex.resumeWorktrees;
+    };
+
+    const applyConfig = (next: RexAgentsConfig): void => {
+      adopt(next);
+      let mtimeMs: number | null = null;
+      try {
+        mtimeMs = statSync(configFile.path).mtimeMs;
+      } catch {
+        mtimeMs = null;
+      }
+      configFile = { path: configFile.path, mtimeMs, error: null, config };
+    };
+
+    const refreshConfig = (): void => {
+      if (!watchFile) return;
+      let mtimeMs: number | null;
+      try {
+        mtimeMs = statSync(configFile.path).mtimeMs;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT") {
+          mtimeMs = null;
+        } else {
+          const message = error instanceof Error ? error.message : String(error);
+          configFile = { ...configFile, error: `Cannot read ${configFile.path}: ${message}` };
+          return;
+        }
+      }
+      if (mtimeMs === configFile.mtimeMs) return;
+      const next = loadRexAgentsConfig({ agentDir, examplePath });
+      if (next.error) {
+        configFile = { ...configFile, mtimeMs: next.mtimeMs, error: next.error };
+        return;
+      }
+      adopt(next.config);
+      configFile = { ...next, config };
+    };
 
     const runtime = getOrCreateRuntimeState();
     const oscTracker = new RexOscStatusTracker({
@@ -217,6 +271,7 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
       surface,
       childEntryPath: options.childEntryPath ?? DEFAULT_CHILD_ENTRY_PATH,
       agentDir,
+      refreshConfig,
     };
 
     attachRexOscStatusBridges(pi, oscTracker);
@@ -538,9 +593,7 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
               method: "tool-approved",
             },
           });
-          config = saved.config;
-          runtime.config = config;
-          deps.config = config;
+          applyConfig(saved.config);
           return {
             content: [{ type: "text", text: `Updated task model preferences in ${saved.path}.` }],
             details: { written: true, path: saved.path, tasks: saved.config.models.tasks },
@@ -556,11 +609,10 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
       deps,
       config,
       examplePath,
-      onConfigUpdated(next) {
-        config = next;
-        runtime.config = next;
-        deps.config = next;
-      },
+      agentDir,
+      refreshConfig,
+      configFile: () => configFile,
+      onConfigUpdated: applyConfig,
     });
 
     pi.on("session_start", (_event, ctx) => {
@@ -569,6 +621,10 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
       flushHeldDeliveries(runtime);
       widget.startRefresh(ctx);
       widget.updateWidget(ctx);
+      const lines: string[] = [];
+      if (configFile.error) lines.push(configFile.error);
+      lines.push(...config.warnings);
+      if (lines.length > 0 && ctx.ui) ctx.ui.notify(lines.join("\n"), "warning");
     });
 
     pi.on("session_shutdown", (event) => {

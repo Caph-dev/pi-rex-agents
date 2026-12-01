@@ -109,8 +109,8 @@ function collectWindowLiveBlocks(view: RexSessionView, windowId: string): string
 
 export class RexSurfaceProvider {
   readonly client: RexClient;
-  readonly allowOutsideRex: boolean;
-  readonly resumeWorktrees: boolean;
+  allowOutsideRex: boolean;
+  resumeWorktrees: boolean;
 
   constructor(options?: {
     client?: RexClient;

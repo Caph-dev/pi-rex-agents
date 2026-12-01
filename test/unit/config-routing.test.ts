@@ -29,19 +29,16 @@ describe("Config loading, herdr import & task model routing", () => {
   });
 
   it("loads defaults when config.json does not exist without creating files", () => {
-    const cfg = loadRexAgentsConfig({ agentDir });
+    const cfg = loadRexAgentsConfig({ agentDir }).config;
     assert.equal(cfg.panes.mode, "grouped");
     assert.equal(cfg.panes.maxPerTab, 4);
     assert.equal(cfg.behavior.closeOnDone, true);
     assert.equal(existsSync(getRexAgentsConfigPath(agentDir)), false);
   });
 
-  it("throws explicitly on malformed JSON and preserves unknown keys on atomic write", () => {
+  it("preserves unknown keys on atomic write", () => {
     const cfgPath = getRexAgentsConfigPath(agentDir);
     mkdirSync(join(agentDir, "rex-agents"), { recursive: true });
-    writeFileSync(cfgPath, "{ bad json");
-    assert.throws(() => loadRexAgentsConfig({ agentDir }), /Malformed JSON/);
-
     writeFileSync(
       cfgPath,
       JSON.stringify({ status: { enabled: true }, customUserFlag: "keep-me" }),
@@ -56,6 +53,7 @@ describe("Config loading, herdr import & task model routing", () => {
 
     const disk = JSON.parse(readFileSync(cfgPath, "utf8"));
     assert.equal(disk.customUserFlag, "keep-me");
+    assert.equal(disk.status, undefined);
   });
 
   it("reads portable settings from existing herdr-agents/config.json", () => {
@@ -81,7 +79,7 @@ describe("Config loading, herdr import & task model routing", () => {
   });
 
   it("expands task:<category>, fallback lists, worktree single-candidate enforcement & thinking clamping", () => {
-    const cfg = loadRexAgentsConfig({ agentDir });
+    const cfg = loadRexAgentsConfig({ agentDir }).config;
     cfg.models.tasks.review = ["provA/non-reasoning", "provB/claude-opus"];
     cfg.models.tasksThinking.review = "high";
 

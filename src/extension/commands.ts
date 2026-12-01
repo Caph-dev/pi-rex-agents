@@ -5,8 +5,8 @@ import {
   TASK_CATEGORIES,
   getRexAgentsConfigPath,
   readHerdrImportableConfig,
-  resolveAgentConfigDir,
   writeTaskModelsConfig,
+  type LoadedRexConfig,
   type RexAgentsConfig,
   type TaskCategory,
   type ThinkingLevel,
@@ -15,6 +15,13 @@ import { getModelFamily } from "../core/routing.ts";
 import { launchSubagent, type RunnerDependencies } from "../core/runner.ts";
 import { inspectWorktree, readWorktreeRegistry, removeManagedWorktree } from "../core/worktree.ts";
 import { formatRexResumeTrustLua } from "../rex/osc-resume.ts";
+import {
+  formatRexDoctorReport,
+  inspectCategoryModels,
+  inspectParentPi,
+  inspectResumeRule,
+  readOutcomeLedgerTail,
+} from "./doctor.ts";
 import { buildRexIteratePrompt, buildRexPlanPrompt } from "./plan-prompt.ts";
 
 function canonicalSafe(p: string): string {
@@ -36,9 +43,12 @@ export function registerRexCommands(options: {
   deps: RunnerDependencies;
   config: RexAgentsConfig;
   examplePath: string;
+  agentDir: string;
+  refreshConfig: () => void;
+  configFile: () => LoadedRexConfig;
   onConfigUpdated: (next: RexAgentsConfig) => void;
 }): void {
-  const { pi, deps, examplePath, onConfigUpdated } = options;
+  const { pi, deps, examplePath, agentDir, refreshConfig, configFile, onConfigUpdated } = options;
 
   // 1. /rex-agent <role> <task> | /rex-agent list
   pi.registerCommand("rex-agent", {
@@ -171,12 +181,11 @@ export function registerRexCommands(options: {
     handler: async (args: string, ctx: ExtensionCommandContext) => {
       const trimmed = args.trim();
       if (trimmed === "--resume-rules") {
-        const lua = formatRexResumeTrustLua();
+        const lua = formatRexResumeTrustLua(agentDir);
         ctx.ui.notify(`Add these OSC 7577 trust rules to ~/.config/rex/init.lua:\n\n${lua}`, "info");
         return;
       }
 
-      const agentDir = resolveAgentConfigDir();
       const targetPath = getRexAgentsConfigPath(agentDir);
 
       if (trimmed.includes("--import-herdr")) {
@@ -296,6 +305,33 @@ export function registerRexCommands(options: {
       });
       onConfigUpdated(saved.config);
       ctx.ui.notify(`Saved task routing config to ${saved.path}.`, "info");
+    },
+  });
+
+  pi.registerCommand("rex-doctor", {
+    description: "Check Rex, the pi binary, config, category models, and the worktree resume rule",
+    handler: async (_args: string, ctx: ExtensionCommandContext) => {
+      refreshConfig();
+      const state = configFile();
+      const available = ctx.modelRegistry?.getAvailable?.() ?? [];
+      const catalog = available.length === 0 ? null : available.map((model) => `${model.provider}/${model.id}`);
+      const piBinary = inspectParentPi();
+      const models = inspectCategoryModels({
+        configError: state.error,
+        tasks: state.config.models.tasks,
+        catalog,
+      });
+      const resume = inspectResumeRule(agentDir);
+      const text = formatRexDoctorReport({
+        rexBlockSet: Boolean(process.env.REX_BLOCK?.trim()),
+        piText: piBinary.text,
+        configError: state.error,
+        modelText: models.text,
+        resumeText: resume.text,
+        ledgerLines: readOutcomeLedgerTail(agentDir),
+      });
+      const warning = Boolean(state.error) || !piBinary.ok || !models.ok || !resume.ok;
+      ctx.ui.notify(text, warning ? "warning" : "info");
     },
   });
 
