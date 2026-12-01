@@ -1370,6 +1370,58 @@ function maybeNotifyStallAndHang(
   }
 }
 
+export type AgentStopScope = "turn" | "run";
+
+export interface AgentStopResult {
+  id: string;
+  name: string;
+  scope: AgentStopScope;
+  status: "interrupted" | "stopped" | "unconfirmed" | "already-terminal" | "stalled";
+  error?: string;
+}
+
+export async function stopSubagent(
+  deps: RunnerDependencies,
+  target: { id?: string; name?: string; scope: AgentStopScope },
+): Promise<AgentStopResult> {
+  if (target.scope === "turn") {
+    const res = await interruptSubagent(deps, target);
+    return { scope: "turn", id: res.id, name: res.name, status: "interrupted" };
+  }
+
+  const resolved = resolveRunTarget(deps.runtime, target);
+  if (!resolved.ok) {
+    return {
+      scope: "run",
+      id: target.id ?? "",
+      name: target.name ?? "",
+      status: "already-terminal",
+      error: resolved.error,
+    };
+  }
+  if (resolved.run.persistent) {
+    const res = await stopPersistentSpecialist(deps, target);
+    return {
+      scope: "run",
+      id: res.id,
+      name: res.name,
+      status: res.status === "stopped" ? "stopped" : "stalled",
+    };
+  }
+
+  const res = await cancelSubagent(deps, target);
+  if (res.status === "confirmed") {
+    return { scope: "run", id: res.id, name: res.name, status: "stopped" };
+  }
+  return {
+    scope: "run",
+    id: res.id,
+    name: res.name,
+    status: res.status,
+    ...(res.error ? { error: res.error } : {}),
+  };
+}
+
 export async function interruptSubagent(
   deps: RunnerDependencies,
   target: { id?: string; name?: string },

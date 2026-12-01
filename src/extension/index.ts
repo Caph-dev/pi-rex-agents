@@ -16,15 +16,14 @@ import {
 import { projectLifecycle } from "../core/lifecycle.ts";
 import { THINKING_LEVELS } from "../core/routing.ts";
 import {
-  cancelSubagent,
   cleanupRuntimeOnShutdown,
   flushHeldDeliveries,
   getOrCreateRuntimeState,
-  interruptSubagent,
   launchSubagent,
   resumeSubagent,
   sendToPersistentSpecialist,
-  stopPersistentSpecialist,
+  stopSubagent,
+  type AgentStopResult,
   type RunnerDependencies,
 } from "../core/runner.ts";
 import { inspectWorktree, readWorktreeRegistry, removeManagedWorktree } from "../core/worktree.ts";
@@ -132,6 +131,30 @@ const TargetParams = Type.Object({
   id: Type.Optional(Type.String({ description: "Exact subagent run ID" })),
   name: Type.Optional(Type.String({ description: "Exact unambiguous subagent display name" })),
 });
+
+const StopParams = Type.Object({
+  id: Type.Optional(Type.String({ description: "Exact subagent run ID" })),
+  name: Type.Optional(Type.String({ description: "Exact unambiguous subagent display name" })),
+  scope: Type.Optional(
+    Type.Union([Type.Literal("turn"), Type.Literal("run")], {
+      description:
+        '"turn" interrupts the current turn and leaves the session open. "run" stops the child. The run type chooses a specialist shutdown or an ordinary cancel. Omitting scope is deprecated and stops the run.',
+    }),
+  ),
+});
+
+const INTERRUPT_DEPRECATION = 'rex_agent_interrupt is deprecated. Use rex_agent_stop({ scope: "turn" }).';
+const CANCEL_DEPRECATION = 'rex_agent_cancel is deprecated. Use rex_agent_stop({ scope: "run" }).';
+const STOP_DEPRECATION = 'rex_agent_stop without scope is deprecated. Pass scope "turn" or "run".';
+
+function formatStopResult(res: AgentStopResult): string {
+  if (res.scope === "turn") {
+    return `Interrupted the turn for "${res.name}" (${res.id}). Session stays open.`;
+  }
+  if (res.status === "stopped") return `Stopped "${res.name}" (${res.id}).`;
+  const detail = res.error ? `: ${res.error}` : ".";
+  return `Stop ${res.status} for "${res.name}" (${res.id})${detail}`;
+}
 
 const SendParams = Type.Object({
   id: Type.Optional(Type.String({ description: "Target persistent specialist ID" })),
@@ -372,13 +395,18 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
       label: "Rex Agent Interrupt",
       namespace: REX_AGENTS_NAMESPACE,
       description:
-        "Send Escape to a running Pi-backed Rex subagent to interrupt its current turn without closing its pane or session.",
+        'Deprecated. Use rex_agent_stop({ scope: "turn" }). Sends Escape to interrupt the current turn without closing the pane.',
       parameters: TargetParams,
       renderResult: (res, opts, theme) => renderToolTextResult(res, opts, theme),
       async execute(_id, params: Static<typeof TargetParams>) {
-        const res = await interruptSubagent(deps, params);
+        const res = await stopSubagent(deps, { ...params, scope: "turn" });
         return {
-          content: [{ type: "text", text: `Sent Escape interrupt to "${res.name}" (${res.id}). Session stays open.` }],
+          content: [
+            {
+              type: "text",
+              text: `Sent Escape interrupt to "${res.name}" (${res.id}). Session stays open.\n${INTERRUPT_DEPRECATION}`,
+            },
+          ],
           details: res,
         };
       },
@@ -390,16 +418,17 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
       label: "Rex Agent Cancel",
       namespace: REX_AGENTS_NAMESPACE,
       description:
-        "Terminate a running ordinary (non-persistent) Rex subagent, block fallback attempts, and deliver one cancelled result.",
+        'Deprecated. Use rex_agent_stop({ scope: "run" }). Stops the child. A specialist shuts down gracefully. Any other run is cancelled.',
       parameters: TargetParams,
       renderResult: (res, opts, theme) => renderToolTextResult(res, opts, theme),
       async execute(_id, params: Static<typeof TargetParams>) {
-        const res = await cancelSubagent(deps, params);
+        const res = await stopSubagent(deps, { ...params, scope: "run" });
+        const status = res.status === "stopped" ? "confirmed" : res.status;
         return {
           content: [
             {
               type: "text",
-              text: `Cancel ${res.status} for "${res.name || params.name || params.id}" (${res.id || "n/a"})${res.error ? `: ${res.error}` : "."}`,
+              text: `Cancel ${status} for "${res.name || params.name || params.id}" (${res.id || "n/a"})${res.error ? `: ${res.error}` : "."}\n${CANCEL_DEPRECATION}`,
             },
           ],
           details: res,
@@ -463,15 +492,21 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
       label: "Rex Agent Stop",
       namespace: REX_AGENTS_NAMESPACE,
       description:
-        "Gracefully stop a persistent specialist, wait for confirmed process exit, and release its slot.",
-      parameters: TargetParams,
+        'Interrupt the current turn with scope "turn", or stop the child with scope "run". A specialist run shuts down through its inbox. Any other run is cancelled. Omitting scope is deprecated and stops the run.',
+      parameters: StopParams,
       renderResult: (res, opts, theme) => renderToolTextResult(res, opts, theme),
-      async execute(_id, params: Static<typeof TargetParams>) {
-        const res = await stopPersistentSpecialist(deps, params);
+      async execute(_id, params: Static<typeof StopParams>) {
+        const scope = params.scope === "turn" || params.scope === "run" ? params.scope : undefined;
+        const res = await stopSubagent(deps, {
+          id: params.id,
+          name: params.name,
+          scope: scope ?? "run",
+        });
+        const text = formatStopResult(res);
         return {
-          content: [{ type: "text", text: `Stop ${res.status} for persistent specialist "${res.name}" (${res.id}).` }],
+          content: [{ type: "text", text: scope ? text : `${text}\n${STOP_DEPRECATION}` }],
           details: res,
-          isError: res.status !== "stopped",
+          isError: res.status !== "interrupted" && res.status !== "stopped",
         };
       },
     });

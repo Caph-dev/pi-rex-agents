@@ -3,14 +3,18 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { createRexAgentsExtension } from "../../src/extension/index.ts";
 import type { RexSurfaceProvider } from "../../src/rex/surface.ts";
 import { writeExitSidecarAtomic } from "../../src/core/completion.ts";
 import { defaultRexAgentsConfig } from "../../src/core/config.ts";
 import { createLifecycle } from "../../src/core/lifecycle.ts";
 import { INITIAL_IDLE_REMINDER } from "../../src/core/mode.ts";
 import {
+  getOrCreateRuntimeState,
   monitorOrdinaryRun,
   REX_RESULT_MESSAGE_TYPE,
+  stopSubagent,
   type RunningSubagent,
   type SubagentResultDetails,
   type SubagentRuntimeState,
@@ -101,7 +105,125 @@ describe("phase 7 child control", () => {
     assert.equal(stayedDetails.keepOpen, true);
     assert.deepEqual(closed, [succeeded.blockId]);
   });
+
+  it("rex_agent_stop with scope turn interrupts and scope run stops", async () => {
+    const calls: string[] = [];
+    const runtime = emptyRuntime();
+    const turnRun = makeRun(tempDir, "turn-1", "worker");
+    const stopRun = makeRun(tempDir, "run-1", "reviewer");
+    runtime.runningSubagents.set(turnRun.id, turnRun);
+    runtime.runningSubagents.set(stopRun.id, stopRun);
+    const deps = {
+      runtime,
+      config: defaultRexAgentsConfig(),
+      surface: {
+        async sendEscape() {
+          calls.push("escape");
+        },
+        async sendText() {
+          calls.push("text");
+        },
+        async closeBlock() {
+          calls.push("close");
+        },
+        async inspectBlock() {
+          return { kind: "missing" as const };
+        },
+      } as unknown as RexSurfaceProvider,
+      childEntryPath: join(tempDir, "child.ts"),
+    };
+
+    const turned = await stopSubagent(deps, { id: turnRun.id, scope: "turn" });
+    assert.equal(turned.scope, "turn");
+    assert.equal(turned.status, "interrupted");
+    assert.equal(turned.name, "worker");
+    assert.deepEqual(calls, ["escape"]);
+    assert.equal(typeof turnRun.lifecycle.interruptRequestedAt, "number");
+
+    const stopped = await stopSubagent(deps, { id: stopRun.id, scope: "run" });
+    assert.equal(stopped.scope, "run");
+    assert.equal(stopped.status, "stopped");
+    assert.equal(stopped.name, "reviewer");
+    assert.deepEqual(calls, ["escape", "close"]);
+  });
+
+  it("deprecated control names call rex_agent_stop and include one deprecation line", async () => {
+    const runtime = getOrCreateRuntimeState();
+    runtime.runningSubagents.clear();
+    const run = makeRun(tempDir, "dep-1", "worker");
+    runtime.runningSubagents.set(run.id, run);
+    const tools = new Map<string, ToolExecute>();
+    const pi = {
+      registerTool(def: { name: string; execute: ToolExecute }) {
+        tools.set(def.name, def.execute);
+      },
+      registerCommand() {},
+      registerMessageRenderer() {},
+      on() {
+        return () => {};
+      },
+      events: {
+        on() {
+          return () => {};
+        },
+      },
+    };
+    createRexAgentsExtension({
+      agentDir: tempDir,
+      config: defaultRexAgentsConfig(),
+      surface: {
+        async sendEscape() {},
+        async sendText() {},
+        async closeBlock() {},
+        async inspectBlock() {
+          return { kind: "missing" };
+        },
+      } as unknown as RexSurfaceProvider,
+    })(pi as unknown as ExtensionAPI);
+
+    try {
+      const interrupt = await tools.get("rex_agent_interrupt")?.("1", { id: run.id });
+      const interruptText = textOf(interrupt);
+      assert.match(interruptText, /Sent Escape interrupt to "worker"/);
+      assert.equal(
+        interruptText.trim().split("\n").at(-1),
+        'rex_agent_interrupt is deprecated. Use rex_agent_stop({ scope: "turn" }).',
+      );
+
+      const cancel = await tools.get("rex_agent_cancel")?.("2", { id: run.id });
+      assert.equal(
+        textOf(cancel).trim().split("\n").at(-1),
+        'rex_agent_cancel is deprecated. Use rex_agent_stop({ scope: "run" }).',
+      );
+
+      const again = makeRun(tempDir, "dep-2", "reviewer");
+      runtime.runningSubagents.set(again.id, again);
+      const bare = await tools.get("rex_agent_stop")?.("3", { id: again.id });
+      const bareText = textOf(bare);
+      assert.match(bareText, /Stopped "reviewer"/);
+      assert.equal(
+        bareText.trim().split("\n").at(-1),
+        'rex_agent_stop without scope is deprecated. Pass scope "turn" or "run".',
+      );
+
+      const scopedRun = makeRun(tempDir, "dep-3", "planner");
+      runtime.runningSubagents.set(scopedRun.id, scopedRun);
+      const scoped = await tools.get("rex_agent_stop")?.("4", { id: scopedRun.id, scope: "turn" });
+      const scopedText = textOf(scoped);
+      assert.match(scopedText, /Interrupted the turn for "planner"/);
+      assert.equal(scopedText.includes("deprecated"), false);
+    } finally {
+      runtime.runningSubagents.clear();
+    }
+  });
 });
+
+type ToolResult = { content?: Array<{ type?: string; text?: string }> };
+type ToolExecute = (id: string, params: { id?: string; scope?: string }) => Promise<ToolResult>;
+
+function textOf(result: ToolResult | undefined): string {
+  return result?.content?.find((part) => part.type === "text")?.text ?? "";
+}
 
 function emptyRuntime(): SubagentRuntimeState {
   return {
