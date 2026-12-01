@@ -112,6 +112,32 @@ describe("Managed Git worktrees, accept checks & persistent notice limits", () =
     assert.ok(branches.includes("ticket/1"));
   });
 
+  it("removes a worktree whose only untracked file is the launch settings", async () => {
+    const wt = await createManagedWorktree({
+      id: "wt-settings",
+      name: "settings",
+      sourceCwd: repoDir,
+      branch: "settings/1",
+      agentDir,
+    });
+    const settingsDir = join(wt.path, ".pi");
+    mkdirSync(settingsDir);
+    writeFileSync(
+      join(settingsDir, "settings.json"),
+      `${JSON.stringify({ extensions: ["/tmp/child.ts"] }, null, 2)}\n`,
+    );
+
+    const removed = await removeManagedWorktree({
+      target: "settings/1",
+      parentCwd: repoDir,
+      activeWorktreePaths: new Set(),
+      agentDir,
+    });
+    assert.equal(removed.removed, true);
+    assert.equal(removed.wipCommitSha, undefined);
+    assert.equal(existsSync(wt.path), false);
+  });
+
   it("verifies accept checks independently in parent", async () => {
     const ok = await verifyAcceptInParent({
       accept: { run: "test -f README.md" },
