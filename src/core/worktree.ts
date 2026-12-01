@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync,
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { getRexAgentsConfigDir, getWorktreeRegistryPath, resolveAgentConfigDir } from "./config.ts";
-import { slugifyName } from "./host-text.ts";
+import { appendNextStep, shellQuote, slugifyName } from "./host-text.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -157,7 +157,16 @@ export async function createManagedWorktree(options: {
 }): Promise<ManagedWorktreeRecord> {
   const agentDir = options.agentDir ?? resolveAgentConfigDir();
   const sourceCwd = canonical(options.sourceCwd);
-  const principalCheckout = await resolvePrincipalCheckout(sourceCwd);
+  const principalCheckout = await resolvePrincipalCheckout(sourceCwd).catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/not a git repository/i.test(message)) {
+      throw new Error(
+        appendNextStep(message, `cd /path/to/repository && /rex-worktree ${shellQuote(options.branch)}`),
+        { cause: error },
+      );
+    }
+    throw error;
+  });
   const baseRef = options.base?.trim() || "HEAD";
   const baseSha = (await git(["rev-parse", "--verify", `${baseRef}^{commit}`], sourceCwd)).trim();
 
@@ -308,7 +317,10 @@ export async function removeManagedWorktree(options: {
       removed: false,
       record,
       warnings,
-      error: `Refusing cleanup: principal checkout (${record.principalCheckout}) is outside the current session cwd (${options.parentCwd}).`,
+      error: appendNextStep(
+        `Refusing cleanup: principal checkout (${record.principalCheckout}) is outside the current session cwd (${options.parentCwd}).`,
+        `cd ${shellQuote(record.principalCheckout)} && /rex-worktree remove ${shellQuote(options.target)}`,
+      ),
     };
   }
 

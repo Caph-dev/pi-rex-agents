@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { createManagedWorktree } from "../../src/core/worktree.ts";
 import { childResumeCommand } from "../../src/extension/commands.ts";
+import { inspectParentPi } from "../../src/extension/doctor.ts";
 import { createRexAgentsExtension } from "../../src/extension/index.ts";
 import type { RexSurfaceProvider } from "../../src/rex/surface.ts";
 import { writeExitSidecarAtomic } from "../../src/core/completion.ts";
@@ -275,6 +277,46 @@ describe("phase 7 child control", () => {
       join(tempDir, "child.ts"),
     );
     assert.equal(command, `pi --session ${id}`);
+    const unread = childResumeCommand(
+      { sessionFile: join(tempDir, "missing.jsonl"), worktree: { branch: "feat/readme" } },
+      join(tempDir, "child.ts"),
+    );
+    assert.equal(unread.includes("-e"), false);
+    assert.match(unread, /^pi --session /);
+  });
+
+  it("a non-git worktree error ends with a next step", async () => {
+    const bare = join(tempDir, "not-a-repo");
+    mkdirSync(bare);
+    await assert.rejects(
+      () =>
+        createManagedWorktree({
+          id: "nogit",
+          name: "nogit",
+          sourceCwd: bare,
+          branch: "feat/x",
+          agentDir: tempDir,
+        }),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.match(error.message, /Command failed: git rev-parse --show-toplevel/);
+        assert.match(error.message, /not a git repository/);
+        assert.equal(error.message.trim().split("\n").at(-1), "cd /path/to/repository && /rex-worktree feat/x");
+        return true;
+      },
+    );
+  });
+
+  it("a missing pi error ends with a next step", () => {
+    const missing = inspectParentPi({ PATH: "" });
+    assert.equal(missing.ok, false);
+    assert.match(missing.text, /^pi was not found on PATH\./);
+    assert.equal(missing.text.trim().split("\n").at(-1), 'export PI_BIN="$(command -v pi)"');
+
+    const badBin = inspectParentPi({ PI_BIN: "/no/such/pi", PATH: "" });
+    assert.equal(badBin.ok, false);
+    assert.match(badBin.text, /^PI_BIN \/no\/such\/pi was not found\./);
+    assert.equal(badBin.text.trim().split("\n").at(-1), "unset PI_BIN");
   });
 });
 

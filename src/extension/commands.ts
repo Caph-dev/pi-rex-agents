@@ -12,7 +12,7 @@ import {
   type TaskCategory,
   type ThinkingLevel,
 } from "../core/config.ts";
-import { shellQuote } from "../core/host-text.ts";
+import { NEXT_STEP_DOCTOR, appendNextStep, shellQuote } from "../core/host-text.ts";
 import { projectLifecycle } from "../core/lifecycle.ts";
 import { isThinkingLevel, resolveRuntimePlans } from "../core/routing.ts";
 import { launchSubagent, stopSubagent, type RunnerDependencies, type RunningSubagent } from "../core/runner.ts";
@@ -344,7 +344,8 @@ export function childResumeCommand(
 ): string {
   if (run.worktree) {
     const id = readPiSessionId(run.sessionFile);
-    if (id && SESSION_UUID.test(id)) return `pi --session ${id}`;
+    const session = id && SESSION_UUID.test(id) ? id : run.sessionFile;
+    return `pi --session ${shellQuote(session)}`;
   }
   return `pi --session ${shellQuote(run.sessionFile)} -e ${shellQuote(childEntryPath)}`;
 }
@@ -461,10 +462,8 @@ export function registerRexCommands(options: {
         const started = `Started Rex subagent "${res.name}" (${res.id}) using ${res.model} [${res.thinking}] in block ${res.blockId}.`;
         ctx.ui.notify(res.deprecation ? `${started}\n${res.deprecation}` : started, "info");
       } catch (err) {
-        ctx.ui.notify(
-          `Failed to start "${roleName}": ${err instanceof Error ? err.message : String(err)}`,
-          "error",
-        );
+        const message = err instanceof Error ? err.message : String(err);
+        ctx.ui.notify(appendNextStep(`Failed to start "${roleName}": ${message}`, NEXT_STEP_DOCTOR), "error");
       }
     },
   });
@@ -560,8 +559,9 @@ export function registerRexCommands(options: {
           "info",
         );
       } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
         ctx.ui.notify(
-          `Failed to launch worktree "${branch}": ${err instanceof Error ? err.message : String(err)}`,
+          appendNextStep(`Failed to launch worktree "${branch}": ${message}`, NEXT_STEP_DOCTOR),
           "error",
         );
       }

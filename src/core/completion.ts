@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { BlockInspection, RexEventWatcher } from "../rex/inspect.ts";
+import { NEXT_STEP_PI_BIN, appendNextStep } from "./host-text.ts";
 import type { ActivitySnapshot } from "./lifecycle.ts";
 
 export const TERMINAL_SENTINEL_RE = /__REX_AGENT_DONE_(\d+)__/;
@@ -157,6 +158,11 @@ export function writeActivitySnapshotAtomic(activityFile: string, snapshot: Acti
   renameSync(tmp, activityFile);
 }
 
+function missingPiStep(message: string, code: number): string {
+  if (code !== 127) return message;
+  return appendNextStep(message, NEXT_STEP_PI_BIN);
+}
+
 export function extractTerminalExitCode(screen: string): number | null {
   const match = screen.match(TERMINAL_SENTINEL_RE);
   return match ? Number.parseInt(match[1], 10) : null;
@@ -193,7 +199,7 @@ function checkCompletionArtifacts(options: WaitForCompletionOptions): Completion
       return {
         reason: "error",
         exitCode: code,
-        errorMessage: `Subagent process exited with code ${code}.`,
+        errorMessage: missingPiStep(`Subagent process exited with code ${code}.`, code),
       };
     }
     return { reason: "sentinel", exitCode: 0 };
@@ -255,7 +261,7 @@ async function waitDisappearanceGrace(
         if (code !== null) {
           return code === 0
             ? { reason: "sentinel", exitCode: 0 }
-            : { reason: "error", exitCode: code, errorMessage: `Subagent exited with code ${code}.` };
+            : { reason: "error", exitCode: code, errorMessage: missingPiStep(`Subagent exited with code ${code}.`, code) };
         }
       } catch {
         // ignore read error after disappearance
@@ -301,7 +307,7 @@ export async function waitForCompletion(
             if (sidecar && sidecar.reason !== "sentinel") return sidecar;
             return code === 0
               ? { reason: "sentinel", exitCode: 0 }
-              : { reason: "error", exitCode: code, errorMessage: `Subagent exited with code ${code}.` };
+              : { reason: "error", exitCode: code, errorMessage: missingPiStep(`Subagent exited with code ${code}.`, code) };
           }
         } catch {
           // terminal read may fail once block closes
@@ -325,7 +331,10 @@ export async function waitForCompletion(
             return {
               reason: "error",
               exitCode: inspection.exitCode,
-              errorMessage: `Subagent process exited with code ${inspection.exitCode} before completion evidence was recorded.`,
+              errorMessage: missingPiStep(
+                `Subagent process exited with code ${inspection.exitCode} before completion evidence was recorded.`,
+                inspection.exitCode,
+              ),
             };
           }
           return {

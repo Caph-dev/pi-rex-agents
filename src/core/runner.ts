@@ -25,7 +25,7 @@ import {
   type RexAgentsConfig,
   type ThinkingLevel,
 } from "./config.ts";
-import { encodeHostValue, sanitizeReportBody, shellQuote, slugifyName } from "./host-text.ts";
+import { NEXT_STEP_DOCTOR, appendNextStep, encodeHostValue, sanitizeReportBody, shellQuote, slugifyName } from "./host-text.ts";
 import {
   INITIAL_IDLE_REMINDER,
   interactiveIdleReminder,
@@ -671,7 +671,7 @@ export async function launchSubagent(
   const built = driver.buildCommand(launchCtx);
   const sessionFile = built.sessionFile ?? subagentSessionFile;
   if (!sessionFile) {
-    throw new Error("Pi worktree launch did not create a session file.");
+    throw new Error(appendNextStep("Pi worktree launch did not create a session file.", NEXT_STEP_DOCTOR));
   }
   if (built.piToolPolicy) {
     writeLaunchPolicy(sessionFile, built.piToolPolicy);

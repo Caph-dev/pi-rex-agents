@@ -193,4 +193,23 @@ describe("RexSurfaceProvider placement, launch & control", () => {
 
     assert.deepEqual(calls[0].args, ["send-key", "-s", "session:s1", "-b", "block:b1", "escape"]);
   });
+
+  it("a failed launch ends with /rex-doctor", async () => {
+    delete process.env.REX_BLOCK;
+    const { client } = createFakeRex(() => ({ stdout: "{}" }));
+    const surface = new RexSurfaceProvider({ client });
+    await assert.rejects(
+      () =>
+        surface.launchSurface(
+          { name: "scout", cwd: tempDir, scriptPath: join(tempDir, "fail.sh"), scriptPreamble: "", command: "echo hi" },
+          { mode: "grouped", direction: "right", maxPerTab: 4 },
+        ),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.match(error.message, /Not running inside Rex/);
+        assert.equal(error.message.trim().split("\n").at(-1), "/rex-doctor");
+        return true;
+      },
+    );
+  });
 });
