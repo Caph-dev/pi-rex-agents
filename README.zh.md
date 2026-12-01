@@ -38,6 +38,8 @@ child 的 Pi 进程会导出 `PI_PROGRAM_STATUS=1`，Rex 的程序状态因此�
 
 在 Rex 里启动 Pi，这样 `REX_BLOCK` 才有值。如果 Pi 没有挂在某个 Rex block 上，把 `rex.allowOutsideRex` 设为 `true`。启动 child 仍然需要 Rex 服务器。
 
+启动脚本把 parent 进程的 PATH 导出到 child block，然后运行 `pi`。如果要运行的 `pi` 不是这条 PATH 上的第一个 `pi`，把 `PI_BIN` 设为绝对路径。
+
 ## 从 npm 安装
 
 安装到以后的 Pi 会话：

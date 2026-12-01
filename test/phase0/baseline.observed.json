@@ -1,7 +1,7 @@
 {
   "readmePath": "README.md",
   "firstChildCommand": {
-    "line": 194,
+    "line": 196,
     "text": "/rex-agent scout Map where rex-agents config is loaded, and quote the function names."
   },
   "codeTerms": [
@@ -61,6 +61,7 @@
     "PATH",
     "REX_BLOCK",
     "rex.allowOutsideRex",
+    "PI_BIN",
     "install",
     "npm:pi-rex-agents",
     "pi list",
