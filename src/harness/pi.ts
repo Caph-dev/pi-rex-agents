@@ -1,0 +1,192 @@
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { shellQuote } from "../core/host-text.ts";
+import { findLastAssistantMessage, resolveArtifactFileName } from "../core/session.ts";
+import type {
+  BuiltHarnessCommand,
+  HarnessDriver,
+  HarnessResult,
+  SubagentLaunchContext,
+  SubagentResultContext,
+} from "./types.ts";
+
+const CHILD_CONTROL_TOOLS = ["rex_agent_done", "rex_agent_ping"] as const;
+
+export function buildSubagentToolAllowlist(
+  effectiveTools: string | undefined,
+  persistentNotify = false,
+): string | null {
+  const requested = (effectiveTools ?? "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (requested.length === 0) return null;
+
+  const allow = new Set(requested);
+  for (const tool of CHILD_CONTROL_TOOLS) {
+    allow.add(tool);
+  }
+  if (persistentNotify) {
+    allow.add("rex_agent_notify");
+  }
+  return [...allow].join(",");
+}
+
+export function buildPiPromptArgs(options: {
+  effectiveSkills?: string;
+  taskDelivery: "direct" | "artifact";
+  taskArg: string;
+}): string[] {
+  const skills = (options.effectiveSkills ?? "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .map((skill) => `/skill:${skill}`);
+  const needsSeparator = options.taskDelivery === "artifact" && skills.length > 0;
+  return [...(needsSeparator ? [""] : []), ...skills, options.taskArg];
+}
+
+export class PiHarnessDriver implements HarnessDriver {
+  readonly id = "pi";
+  readonly name = "Pi";
+  readonly hasActivitySnapshots = true;
+  readonly supportsTurnInterrupt = true;
+
+  formatModel(plan: { model: string }): string {
+    return plan.model;
+  }
+
+  buildCommand(context: SubagentLaunchContext): BuiltHarnessCommand {
+    const contextDir = join(context.artifactDir, "context");
+    mkdirSync(contextDir, { recursive: true, mode: 0o700 });
+
+    const effectiveTools = context.toolsOverride ?? context.agentDefs?.tools;
+    const allowlist = buildSubagentToolAllowlist(
+      effectiveTools,
+      context.persistent && context.notify,
+    );
+
+    const piBin = process.env.PI_BIN?.trim() || "pi";
+    const parts = [
+      shellQuote(piBin),
+      "--session",
+      shellQuote(context.subagentSessionFile),
+      "-e",
+      shellQuote(context.childEntryPath),
+      "--name",
+      shellQuote(context.name.trim() || "rex-agent"),
+    ];
+
+    if (allowlist !== null) {
+      parts.push("--tools", shellQuote(allowlist));
+    }
+
+    const formattedModel = this.formatModel(context.runtimePlan);
+    if (formattedModel) {
+      parts.push("--model", shellQuote(formattedModel));
+    }
+    if (context.runtimePlan.thinking) {
+      parts.push("--thinking", shellQuote(context.runtimePlan.thinking));
+    }
+
+    if (context.identity && context.identity.trim()) {
+      const flag = context.systemPromptMode === "replace" ? "--system-prompt" : "--append-system-prompt";
+      const spPath = join(contextDir, resolveArtifactFileName(context.name, "-sysprompt.md"));
+      writeFileSync(spPath, context.identity, { mode: 0o600 });
+      parts.push(flag, shellQuote(spPath));
+    }
+
+    const activityFile = join(context.artifactDir, `activity-${context.id}.json`);
+    const sentinelFile = join(context.artifactDir, `sentinel-${context.id}.done`);
+
+    const envLines: string[] = [];
+    if (context.localAgentDir && existsSync(context.localAgentDir)) {
+      envLines.push(`export PI_CODING_AGENT_DIR=${shellQuote(context.localAgentDir)}`);
+    } else if (process.env.PI_CODING_AGENT_DIR) {
+      envLines.push(`export PI_CODING_AGENT_DIR=${shellQuote(process.env.PI_CODING_AGENT_DIR)}`);
+    }
+
+    envLines.push("export PI_PROGRAM_STATUS=1");
+    envLines.push(`export PI_DENY_TOOLS=${shellQuote([...context.denySet].join(","))}`);
+    envLines.push(`export PI_REX_AGENT_ID=${shellQuote(context.id)}`);
+    envLines.push(`export PI_REX_AGENT_NAME=${shellQuote(context.name)}`);
+    if (context.agent) {
+      envLines.push(`export PI_REX_AGENT_AGENT=${shellQuote(context.agent)}`);
+    }
+    if (context.effectiveAutoExit) {
+      envLines.push("export PI_REX_AGENT_AUTO_EXIT=1");
+    }
+    envLines.push(`export PI_REX_AGENT_CLOSE_ON_DONE=${context.closeOnDone ? "1" : "0"}`);
+    envLines.push(`export PI_REX_AGENT_DEPTH=${String(context.depth)}`);
+    envLines.push(`export PI_REX_AGENT_SESSION=${shellQuote(context.subagentSessionFile)}`);
+    envLines.push(`export PI_REX_AGENT_ACTIVITY_FILE=${shellQuote(activityFile)}`);
+    if (context.acceptCommand) {
+      envLines.push(`export PI_REX_AGENT_ACCEPT_CMD=${shellQuote(context.acceptCommand)}`);
+    }
+    if (context.persistent) {
+      envLines.push("export PI_REX_AGENT_PERSISTENT=1");
+      if (context.notify) envLines.push("export PI_REX_AGENT_NOTIFY=1");
+      if (context.inboxFile) envLines.push(`export PI_REX_AGENT_INBOX_FILE=${shellQuote(context.inboxFile)}`);
+      if (context.outboxFile) envLines.push(`export PI_REX_AGENT_OUTBOX_FILE=${shellQuote(context.outboxFile)}`);
+      if (context.noticesFile) envLines.push(`export PI_REX_AGENT_NOTICES_FILE=${shellQuote(context.noticesFile)}`);
+      if (context.initialTaskId) envLines.push(`export PI_REX_AGENT_INITIAL_TASK_ID=${shellQuote(context.initialTaskId)}`);
+    }
+
+    const fullTask =
+      context.taskDelivery === "direct"
+        ? context.task
+        : [context.roleBlock, context.modeHint, context.task, context.summaryInstruction]
+            .filter((part) => Boolean(part && part.trim()))
+            .join("\n\n");
+
+    let taskArg: string;
+    if (context.taskDelivery === "direct") {
+      taskArg = fullTask;
+    } else {
+      const taskPath = join(contextDir, resolveArtifactFileName(context.name, ".md"));
+      writeFileSync(taskPath, fullTask, { mode: 0o600 });
+      taskArg = `@${taskPath}`;
+    }
+
+    const promptArgs = buildPiPromptArgs({
+      effectiveSkills: context.skillsOverride ?? context.agentDefs?.skills,
+      taskDelivery: context.taskDelivery,
+      taskArg,
+    });
+    for (const arg of promptArgs) {
+      parts.push(shellQuote(arg));
+    }
+
+    const command = [
+      `cd ${shellQuote(context.effectiveCwd)}`,
+      parts.join(" "),
+      `__rex_exit=$?`,
+      `echo "__REX_AGENT_DONE_\${__rex_exit}__"`,
+      `printf '%s\\n' "$__rex_exit" > ${shellQuote(sentinelFile)}`,
+    ].join("\n");
+
+    return {
+      command,
+      cli: this.id,
+      sentinelFile,
+      activityFile,
+      scriptPreamble: envLines.join("\n"),
+      piToolPolicy: {
+        tools: allowlist,
+        denyTools: [...context.denySet],
+        spawningDenied: context.spawningDenied,
+        worktree: context.isWorktree,
+        ...(context.agent ? { agent: context.agent } : {}),
+      },
+    };
+  }
+
+  extractResult(context: SubagentResultContext): HarnessResult | null {
+    if (context.completionResult.summary) {
+      return { summary: context.completionResult.summary };
+    }
+    const last = findLastAssistantMessage(context.sessionFile);
+    if (last) return { summary: last };
+    return null;
+  }
+}

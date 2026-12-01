@@ -1,0 +1,41 @@
+{
+  "status": {
+    "enabled": true
+  },
+  "rex": {
+    "allowOutsideRex": false,
+    "oscStatus": true,
+    "resumeWorktrees": true,
+    "useEventStream": true
+  },
+  "panes": {
+    "mode": "grouped",
+    "direction": "right",
+    "maxPerTab": 4
+  },
+  "behavior": {
+    "closeOnDone": true,
+    "separateChildSessions": false
+  },
+  "models": {
+    "agents": {},
+    "tasks": {},
+    "tasksThinking": {}
+  },
+  "persistent": {
+    "maxAgents": 3,
+    "maxNotices": 50,
+    "noticeMinIntervalMs": 5000
+  },
+  "spawning": {
+    "maxDepth": 3
+  },
+  "supervision": {
+    "pollIntervalMs": 1500,
+    "hangWarningMinutes": 15
+  },
+  "guidelines": {
+    "launchRoster": true
+  },
+  "outcomeLedger": true
+}

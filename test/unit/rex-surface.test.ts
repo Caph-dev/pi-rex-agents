@@ -1,0 +1,196 @@
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import { RexClient, RexCliError, type RexExecOptions, type RexExecutor } from "../../src/rex/cli.ts";
+import { RexSurfaceProvider } from "../../src/rex/surface.ts";
+
+interface RecordedCall {
+  args: string[];
+  stdin?: string;
+}
+
+function createFakeRex(handler: (args: string[], stdin?: string) => { stdout?: string; stderr?: string; exitCode?: number }) {
+  const calls: RecordedCall[] = [];
+  const executor: RexExecutor = {
+    async exec(args: readonly string[], options?: RexExecOptions) {
+      const copied = [...args];
+      calls.push({ args: copied, stdin: options?.stdin });
+      const res = handler(copied, options?.stdin);
+      const exitCode = res.exitCode ?? 0;
+      if (exitCode !== 0) {
+        throw new RexCliError(res.stderr ?? "error", "error", { exitCode, stderr: res.stderr });
+      }
+      return {
+        stdout: res.stdout ?? "",
+        stderr: res.stderr ?? "",
+        exitCode: 0,
+      };
+    },
+    spawnStream() {
+      return new EventEmitter() as never;
+    },
+  };
+  return { client: new RexClient(executor), calls };
+}
+
+describe("RexSurfaceProvider placement, launch & control", () => {
+  let tempDir: string;
+  let origRexBlock: string | undefined;
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), "rex-surface-test-"));
+    origRexBlock = process.env.REX_BLOCK;
+    process.env.REX_BLOCK = "block:parent-1";
+    const g = globalThis as Record<symbol, Map<string, unknown> | undefined>;
+    g[Symbol.for("pi-rex-agents:agents-windows")]?.clear();
+  });
+
+  afterEach(() => {
+    if (origRexBlock === undefined) delete process.env.REX_BLOCK;
+    else process.env.REX_BLOCK = origRexBlock;
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it("places grouped blocks up to maxPerTab=2 and opens a second Agents tab for the 3rd", async () => {
+    let winSeq = 0;
+    let blockSeq = 0;
+    const windows = new Map<string, string[]>();
+
+    const { client, calls } = createFakeRex((args, stdin) => {
+      if (args[0] === "whoami") {
+        return { stdout: JSON.stringify({ session_id: "session:s1", block_id: "block:parent-1" }) };
+      }
+      if (args[0] === "api" && args[1] === "call") {
+        const method = args[4];
+        const body = stdin ? JSON.parse(stdin) : {};
+        if (method === "session.view") {
+          return {
+            stdout: JSON.stringify({
+              session_id: "session:s1",
+              windows: [...windows.entries()].map(([window_id, blockIds]) => ({
+                window_id,
+                layers: [{ layer_id: "l1", blocks: blockIds.map((block_id) => ({ block_id })) }],
+              })),
+            }),
+          };
+        }
+        if (method === "session.new_window") {
+          winSeq += 1;
+          blockSeq += 1;
+          const wid = `window:w${winSeq}`;
+          const bid = `block:b${blockSeq}`;
+          windows.set(wid, [bid]);
+          assert.equal(body.focus, false);
+          assert.equal(body.window_label, "Agents");
+          assert.deepEqual(body.layout.block.options.exit, { on_completion: false });
+          return { stdout: JSON.stringify({ window_id: wid, block_ids: [bid], revision: winSeq }) };
+        }
+        if (method === "session.new_split") {
+          blockSeq += 1;
+          const bid = `block:b${blockSeq}`;
+          for (const [, list] of windows.entries()) {
+            if (list.includes(body.anchor_id)) {
+              list.push(bid);
+            }
+          }
+          assert.equal(body.focus, false);
+          assert.equal(body.direction, "horizontal");
+          return { stdout: JSON.stringify({ anchor_id: body.anchor_id, block_ids: [bid], split_ids: ["sp1"], revision: 9 }) };
+        }
+      }
+      return { stdout: "{}" };
+    });
+
+    const surface = new RexSurfaceProvider({ client });
+    const paneCfg = { mode: "grouped" as const, direction: "right" as const, maxPerTab: 2 };
+
+    const r1 = await surface.launchSurface(
+      { name: "a1", cwd: tempDir, scriptPath: join(tempDir, "s1.sh"), scriptPreamble: "", command: "echo 1" },
+      paneCfg,
+    );
+    const r2 = await surface.launchSurface(
+      { name: "a2", cwd: tempDir, scriptPath: join(tempDir, "s2.sh"), scriptPreamble: "", command: "echo 2" },
+      paneCfg,
+    );
+    const r3 = await surface.launchSurface(
+      { name: "a3", cwd: tempDir, scriptPath: join(tempDir, "s3.sh"), scriptPreamble: "", command: "echo 3" },
+      paneCfg,
+    );
+
+    assert.equal(r1.windowId, "window:w1");
+    assert.equal(r2.windowId, "window:w1");
+    assert.equal(r3.windowId, "window:w2");
+
+    const script1 = readFileSync(join(tempDir, "s1.sh"), "utf8");
+    assert.ok(script1.includes("unset OSC7577_TOKEN"));
+    assert.ok(calls.some((c) => c.args.includes("session.new_split")));
+  });
+
+  it("creates dedicated Rex session for worktree launches and keeps OSC7577_TOKEN when configured", async () => {
+    let createdPayload: Record<string, unknown> | undefined;
+    const { client } = createFakeRex((args, stdin) => {
+      if (args[0] === "api" && args[1] === "call" && args[2] === "session.create") {
+        createdPayload = JSON.parse(stdin ?? "{}");
+        return {
+          stdout: JSON.stringify({
+            session_id: "session:wt-1",
+            initial_windows: [{ window_id: "window:wt-w1", block_ids: ["block:wt-b1"] }],
+          }),
+        };
+      }
+      return { stdout: "{}" };
+    });
+
+    const surface = new RexSurfaceProvider({ client, resumeWorktrees: true });
+    const scriptPath = join(tempDir, "wt.sh");
+    const res = await surface.launchSurface(
+      {
+        name: "wt-feat",
+        cwd: tempDir,
+        scriptPath,
+        scriptPreamble: "export PI_PROGRAM_STATUS=1",
+        command: "pi",
+        worktreeSession: true,
+        sessionLabel: "repo-feat",
+      },
+      { mode: "grouped", direction: "right", maxPerTab: 4 },
+    );
+
+    assert.equal(res.sessionId, "session:wt-1");
+    assert.equal(res.worktreeSession, true);
+    assert.equal(createdPayload?.label, "repo-feat");
+    const script = readFileSync(scriptPath, "utf8");
+    assert.ok(!script.includes("unset OSC7577_TOKEN"));
+  });
+
+  it("sends 'escape' via rex send-key on interrupt and ignores missing block on close", async () => {
+    const { client, calls } = createFakeRex((args) => {
+      if (args[0] === "block" && args[1] === "close") {
+        return { exitCode: 1, stderr: "not_found: no matching block" };
+      }
+      return { stdout: "{}" };
+    });
+
+    // Ensure classifyRexErrorText triggers not_found inside closeBlock
+    const customExec: RexExecutor = {
+      async exec(args) {
+        calls.push({ args: [...args] });
+        if (args[0] === "block" && args[1] === "close") {
+          throw new RexCliError("not_found", "not_found");
+        }
+        return { stdout: "{}", stderr: "", exitCode: 0 };
+      },
+      spawnStream() {
+        return new EventEmitter() as never;
+      },
+    };
+    const surface = new RexSurfaceProvider({ client: new RexClient(customExec) });
+    await surface.sendEscape("session:s1", "block:b1");
+    await surface.closeBlock("session:s1", "block:b1");
+
+    assert.deepEqual(calls[0].args, ["send-key", "-s", "session:s1", "-b", "block:b1", "escape"]);
+  });
+});
