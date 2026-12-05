@@ -121,7 +121,6 @@ export interface WaitForCompletionOptions {
   inspectBlock?: () => Promise<BlockInspection>;
   onBlockInspection?: (inspection: BlockInspection, observedAt: number) => void;
   onActivitySnapshot?: (snapshot: ActivitySnapshot) => void;
-  onTick?: () => void;
 }
 
 function processError(exitCode: number, message: string): CompletionResult {
@@ -185,7 +184,6 @@ export async function waitForCompletion(signal: AbortSignal, options: WaitForCom
       }
     }
 
-    options.onTick?.();
     await sleep(options.intervalMs, undefined, { signal, ref: false });
   }
 }

@@ -101,8 +101,8 @@ export async function resolvePrincipalCheckout(cwd: string): Promise<string> {
   const top = (await git(["rev-parse", "--show-toplevel"], cwd)).trim();
   const commonDirRaw = (await git(["rev-parse", "--git-common-dir"], cwd)).trim();
   const commonDir = isAbsolute(commonDirRaw) ? commonDirRaw : resolve(cwd, commonDirRaw);
-  const principalFromCommon = dirname(canonical(commonDir));
-  return basename(canonical(commonDir)) === ".git" ? principalFromCommon : canonical(top);
+  const canonicalCommonDir = canonical(commonDir);
+  return basename(canonicalCommonDir) === ".git" ? dirname(canonicalCommonDir) : canonical(top);
 }
 
 export async function createManagedWorktree(options: {
@@ -183,12 +183,7 @@ export async function createManagedWorktree(options: {
 
 export async function inspectWorktree(record: ManagedWorktreeRecord): Promise<WorktreeInspection> {
   if (!existsSync(record.path)) {
-    return {
-      record,
-      exists: false,
-      cleanState: "unknown",
-      error: "Worktree directory does not exist on disk",
-    };
+    return { record, exists: false, cleanState: "unknown", error: "Worktree directory does not exist on disk" };
   }
 
   try {
@@ -211,21 +206,12 @@ export async function inspectWorktree(record: ManagedWorktreeRecord): Promise<Wo
       conflicted > 0 ? "conflicted" : changed > 0 || untracked > 0 ? "dirty" : "clean";
 
     return {
-      record,
-      exists: true,
-      headSha,
+      record, exists: true, headSha, cleanState,
       commitsAhead: Number.isFinite(commitsAhead) ? commitsAhead : undefined,
-      changedFiles: changed,
-      untrackedFiles: untracked,
-      cleanState,
+      changedFiles: changed, untrackedFiles: untracked,
     };
   } catch (error) {
-    return {
-      record,
-      exists: true,
-      cleanState: "unknown",
-      error: error instanceof Error ? error.message : String(error),
-    };
+    return { record, exists: true, cleanState: "unknown", error: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -264,63 +250,32 @@ export async function removeManagedWorktree(options: {
   const agentDir = options.agentDir ?? resolveAgentConfigDir();
   const warnings: string[] = [];
   const record = findWorktreeRecord(options.target, agentDir);
-  if (!record) {
-    return {
-      removed: false,
-      warnings,
-      error: `No managed worktree matched "${options.target}".`,
-    };
-  }
+  const refuse = (error: string) => ({ removed: false, record, warnings, error });
+  if (!record) return refuse(`No managed worktree matched "${options.target}".`);
 
   if (!pathContains(options.parentCwd, record.principalCheckout)) {
-    return {
-      removed: false,
-      record,
-      warnings,
-      error: appendNextStep(
-        `Refusing cleanup: principal checkout (${record.principalCheckout}) is outside the current session cwd (${options.parentCwd}).`,
-        `cd ${shellQuote(record.principalCheckout)} && /rex-worktree remove ${shellQuote(options.target)}`,
-      ),
-    };
+    return refuse(appendNextStep(
+      `Refusing cleanup: principal checkout (${record.principalCheckout}) is outside the current session cwd (${options.parentCwd}).`,
+      `cd ${shellQuote(record.principalCheckout)} && /rex-worktree remove ${shellQuote(options.target)}`,
+    ));
   }
-
   if (options.activeWorktreePaths.has(canonical(record.path))) {
-    return {
-      removed: false,
-      record,
-      warnings,
-      error: `Refusing cleanup: an active subagent is still running in ${record.path}. Stop or cancel it first.`,
-    };
+    return refuse(`Refusing cleanup: an active subagent is still running in ${record.path}. Stop or cancel it first.`);
   }
 
   const inspection = await inspectWorktree(record);
   if (inspection.exists && inspection.cleanState === "unknown") {
-    return {
-      removed: false,
-      record,
-      warnings,
-      error: `Refusing cleanup: Git state is unknown (${inspection.error ?? "inspection failed"}).`,
-    };
+    return refuse(`Refusing cleanup: Git state is unknown (${inspection.error ?? "inspection failed"}).`);
   }
-
-  if (inspection.exists && inspection.cleanState === "conflicted") {
-    return {
-      removed: false,
-      record,
-      warnings,
-      error: `Refusing cleanup: worktree ${record.path} has unresolved merge conflicts.`,
-    };
+  if (inspection.cleanState === "conflicted") {
+    return refuse(`Refusing cleanup: worktree ${record.path} has unresolved merge conflicts.`);
   }
 
   let wipCommitSha: string | undefined;
-  if (inspection.exists && inspection.cleanState === "dirty") {
+  if (inspection.cleanState === "dirty") {
     if (!options.preserve) {
-      return {
-        removed: false,
-        record,
-        warnings,
-        error: `Refusing cleanup: worktree ${record.path} has uncommitted/untracked changes (${inspection.changedFiles ?? 0} changed, ${inspection.untrackedFiles ?? 0} untracked). Re-run with preserve=true to create a WIP commit before removal.`,
-      };
+      const changes = `${inspection.changedFiles ?? 0} changed, ${inspection.untrackedFiles ?? 0} untracked`;
+      return refuse(`Refusing cleanup: worktree ${record.path} has uncommitted/untracked changes (${changes}). Re-run with preserve=true to create a WIP commit before removal.`);
     }
     await git(["add", "-A"], record.path);
     await git(["commit", "-m", `WIP: preserve ${record.branch} before worktree removal`], record.path);
@@ -347,10 +302,5 @@ export async function removeManagedWorktree(options: {
   const updated: ManagedWorktreeRecord = { ...record, status: "removed" };
   upsertWorktreeRecord(updated, agentDir);
 
-  return {
-    removed: true,
-    record: updated,
-    ...(wipCommitSha ? { wipCommitSha } : {}),
-    warnings,
-  };
+  return { removed: true, record: updated, wipCommitSha, warnings };
 }

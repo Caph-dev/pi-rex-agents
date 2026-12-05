@@ -1,15 +1,11 @@
 import { copyToClipboard, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { discoverVisibleAgents, loadAgentDefinition } from "../core/catalog.ts";
-import {
-  getRexAgentsConfigPath,
-  writeRoleModelsConfig,
-  type LoadedRexConfig,
-  type RexAgentsConfig,
-} from "../core/config.ts";
+import { discoverVisibleAgents } from "../core/catalog.ts";
+import { getRexAgentsConfigPath, writeRoleModelsConfig, type LoadedRexConfig, type RexAgentsConfig } from "../core/config.ts";
+import { listAgentOverview, listWorktreesOverview, removeWorktreeAction, stopSubagent } from "../core/control.ts";
 import { NEXT_STEP_DOCTOR, appendNextStep, shellQuote } from "../core/host-text.ts";
+import { launchSubagent } from "../core/launch.ts";
 import { projectLifecycle } from "../core/lifecycle.ts";
-import { launchSubagent, stopSubagent, type RunnerDependencies, type RunningSubagent } from "../core/runner.ts";
-import { inspectWorktree, readWorktreeRegistry, removeManagedWorktree } from "../core/worktree.ts";
+import type { RunnerDependencies, RunningSubagent } from "../core/runtime.ts";
 import { formatRexDoctorReport, inspectParentPi, inspectRoleModels } from "./doctor.ts";
 
 function splitFirstToken(raw: string): { head: string; rest: string } {
@@ -84,8 +80,8 @@ export function formatRunningAgents(runs: readonly RunningSubagent[]): string {
   if (runs.length === 0) return "No running Rex agents.";
   return runs
     .map((run) => {
-      const label = projectLifecycle(run.lifecycle).label;
-      return `${run.name} (${run.id}) ${label} block=${run.blockId}`;
+      const { status, detail } = projectLifecycle(run.lifecycle);
+      return `${run.name} (${run.id}) ${detail ?? status} block=${run.blockId}`;
     })
     .join("\n");
 }
@@ -104,41 +100,22 @@ async function runAgentAction(
   run: RunningSubagent,
   action: string,
 ): Promise<void> {
-  if (action === FOCUS_ACTION) {
-    try {
+  try {
+    if (action === FOCUS_ACTION) {
       await deps.surface.focusBlock(run.rexSessionId, run.blockId);
       ctx.ui.notify(`Focused "${run.name}".`, "info");
-    } catch (error) {
-      ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+    } else if (action === COPY_ACTION) {
+      const command = childResumeCommand(run, deps.childEntryPath);
+      await copyToClipboard(command).catch(() => {});
+      ctx.ui.notify(command, "info");
+    } else if (action === INTERRUPT_ACTION || action === STOP_ACTION) {
+      const res = await stopSubagent(deps, { id: run.id, scope: action === INTERRUPT_ACTION ? "turn" : "run" });
+      if (res.status === "interrupted") ctx.ui.notify(`Interrupted the turn for "${res.name}".`, "info");
+      else if (res.status === "stopped") ctx.ui.notify(`Stopped "${res.name}".`, "info");
+      else ctx.ui.notify(res.error ?? `Stop ${res.status} for "${res.name}".`, "warning");
     }
-    return;
-  }
-  if (action === INTERRUPT_ACTION) {
-    try {
-      const res = await stopSubagent(deps, { id: run.id, scope: "turn" });
-      ctx.ui.notify(`Interrupted the turn for "${res.name}".`, "info");
-    } catch (error) {
-      ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
-    }
-    return;
-  }
-  if (action === STOP_ACTION) {
-    const res = await stopSubagent(deps, { id: run.id, scope: "run" });
-    const detail = res.error ? ` ${res.error}` : "";
-    ctx.ui.notify(
-      res.status === "stopped" ? `Stopped "${res.name}".` : `Stop ${res.status} for "${res.name}".${detail}`,
-      res.status === "stopped" ? "info" : "warning",
-    );
-    return;
-  }
-  if (action === COPY_ACTION) {
-    const command = childResumeCommand(run, deps.childEntryPath);
-    try {
-      await copyToClipboard(command);
-    } catch {
-      // The notification still shows the command the user can copy.
-    }
-    ctx.ui.notify(command, "info");
+  } catch (error) {
+    ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
   }
 }
 
@@ -152,21 +129,13 @@ export function registerRexCommands(options: {
 }): void {
   const { pi, deps, agentDir, refreshConfig, configFile, onConfigUpdated } = options;
 
-  // 1. /rex-agent <role> <task> | /rex-agent list
   pi.registerCommand("rex-agent", {
-    description: "Spawn a named Rex subagent or list available roles (/rex-agent <role> <task> | /rex-agent list)",
+    description: "Spawn a named Rex subagent or show the Rex overview (/rex-agent <role> <task> | /rex-agent list)",
     handler: async (args: string, ctx: ExtensionCommandContext) => {
       const trimmed = args.trim();
       if (!trimmed || trimmed === "list") {
-        const agents = discoverVisibleAgents({ cwd: ctx.cwd, agentDir });
-        if (agents.length === 0) {
-          ctx.ui.notify("No subagent roles discovered.", "info");
-          return;
-        }
-        const lines = agents.map(
-          (a) => `- ${a.name} [${a.source}]: ${a.description ?? "(no description)"}`,
-        );
-        ctx.ui.notify(`Available Rex subagent roles:\n${lines.join("\n")}`, "info");
+        const { text } = await listAgentOverview({ deps, cwd: ctx.cwd, agentDir });
+        ctx.ui.notify(text, "info");
         return;
       }
 
@@ -176,18 +145,8 @@ export function registerRexCommands(options: {
         return;
       }
 
-      const def = loadAgentDefinition(roleName, { cwd: ctx.cwd, agentDir });
-      if (!def) {
-        ctx.ui.notify(`Role "${roleName}" not found. Run /rex-agent list to see available roles.`, "error");
-        return;
-      }
-
       try {
-        const res = await launchSubagent(deps, ctx, pi, {
-          name: roleName,
-          agent: roleName,
-          task,
-        });
+        const res = await launchSubagent(deps, ctx, pi, { name: roleName, agent: roleName, task });
         ctx.ui.notify(
           `Started Rex subagent "${res.name}" (${res.id}) using ${res.model} [${res.thinking}] in block ${res.blockId}.`,
           "info",
@@ -220,7 +179,6 @@ export function registerRexCommands(options: {
     },
   });
 
-  // 2. /rex-worktree <name> [task] | list | remove <target> [--preserve]
   pi.registerCommand("rex-worktree", {
     description: "Create, list, or safely remove managed Git worktree Rex sessions (/rex-worktree <name> [task] | list | remove <target>)",
     handler: async (args: string, ctx: ExtensionCommandContext) => {
@@ -228,48 +186,20 @@ export function registerRexCommands(options: {
       const { head, rest } = splitFirstToken(trimmed);
 
       if (!trimmed || head === "list") {
-        const records = readWorktreeRegistry().filter((r) => r.status !== "removed");
-        if (records.length === 0) {
-          ctx.ui.notify("No managed Rex worktrees found.", "info");
-          return;
-        }
-        const lines: string[] = [];
-        for (const rec of records) {
-          const insp = await inspectWorktree(rec);
-          lines.push(
-            `- ${rec.branch} (${rec.status}, ${insp.cleanState}, +${insp.commitsAhead ?? "?"} commits) | rex=${rec.rexSessionId ?? "none"} | ${rec.path}`,
-          );
-        }
-        ctx.ui.notify(`Managed Rex worktrees:\n${lines.join("\n")}`, "info");
+        const { text } = await listWorktreesOverview(agentDir);
+        ctx.ui.notify(text, "info");
         return;
       }
 
       if (head === "remove") {
-        const preserve = rest.includes("--preserve");
-        const target = rest.replace(/--preserve/g, "").trim();
+        const preserve = /(?:^|\s)--preserve$/.test(rest);
+        const target = preserve ? rest.slice(0, -"--preserve".length).trim() : rest;
         if (!target) {
           ctx.ui.notify("Usage: /rex-worktree remove <branch|path|id> [--preserve]", "warning");
           return;
         }
-        const activePaths = new Set(
-          [...deps.runtime.runningSubagents.values()]
-            .filter((r) => r.worktree)
-            .map((r) => r.worktree!.path),
-        );
-        const outcome = await removeManagedWorktree({
-          target,
-          parentCwd: ctx.cwd,
-          activeWorktreePaths: activePaths,
-          preserve,
-          killRexSession: (sessionId) => deps.surface.killSession(sessionId),
-        });
-        if (!outcome.removed) {
-          ctx.ui.notify(outcome.error ?? "Worktree removal refused.", "error");
-          return;
-        }
-        const extra = outcome.wipCommitSha ? ` (WIP commit ${outcome.wipCommitSha.slice(0, 8)})` : "";
-        const warns = outcome.warnings.length > 0 ? `\nWarnings: ${outcome.warnings.join("; ")}` : "";
-        ctx.ui.notify(`Removed worktree ${outcome.record?.branch}${extra}.${warns}`, "info");
+        const { removed, text } = await removeWorktreeAction({ deps, target, parentCwd: ctx.cwd, preserve, agentDir });
+        ctx.ui.notify(text, removed ? "info" : "error");
         return;
       }
 

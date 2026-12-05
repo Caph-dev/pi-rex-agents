@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { createRuntimeState } from "../../src/core/runtime.ts";
 import {
   classifyRexErrorText, createNodeRexExecutor, inspectRexBlock, RexClient, RexCliError,
   type RexExecOptions, type RexExecutor,
@@ -87,8 +88,6 @@ describe("RexSurfaceProvider placement, launch & control", () => {
     tempDir = mkdtempSync(join(tmpdir(), "rex-surface-test-"));
     origRexBlock = process.env.REX_BLOCK;
     process.env.REX_BLOCK = "block:parent-1";
-    const g = globalThis as Record<symbol, Map<string, unknown> | undefined>;
-    g[Symbol.for("pi-rex-agents:agents-windows")]?.clear();
   });
 
   afterEach(() => {
@@ -147,14 +146,16 @@ describe("RexSurfaceProvider placement, launch & control", () => {
       return { stdout: "{}" };
     });
 
-    const surface = new RexSurfaceProvider({ client });
+    const state = createRuntimeState();
+    const surface = new RexSurfaceProvider({ client, state });
+    const reloaded = new RexSurfaceProvider({ client, state });
     const paneCfg = { mode: "grouped" as const, direction: "right" as const, maxPerTab: 2 };
 
     const r1 = await surface.launchSurface(
       { name: "a1", cwd: tempDir, scriptPath: join(tempDir, "s1.sh"), scriptPreamble: "", command: "echo 1" },
       paneCfg,
     );
-    const r2 = await surface.launchSurface(
+    const r2 = await reloaded.launchSurface(
       { name: "a2", cwd: tempDir, scriptPath: join(tempDir, "s2.sh"), scriptPreamble: "", command: "echo 2" },
       paneCfg,
     );
@@ -187,7 +188,7 @@ describe("RexSurfaceProvider placement, launch & control", () => {
       return { stdout: "{}" };
     });
 
-    const surface = new RexSurfaceProvider({ client });
+    const surface = new RexSurfaceProvider({ client, state: createRuntimeState() });
     const scriptPath = join(tempDir, "wt.sh");
     const res = await surface.launchSurface(
       {
@@ -226,7 +227,7 @@ describe("RexSurfaceProvider placement, launch & control", () => {
       }
       return { stdout: "{}" };
     });
-    const surface = new RexSurfaceProvider({ client });
+    const surface = new RexSurfaceProvider({ client, state: createRuntimeState() });
     await surface.sendEscape("session:s1", "block:b1");
     await surface.closeBlock("session:s1", "block:b1");
 

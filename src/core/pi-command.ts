@@ -18,6 +18,7 @@ export type PiCommandOptions = {
   mode: AgentMode;
   closeOnDone: boolean;
   depth: number;
+  acceptCommand?: string;
 } & (
   | {
       kind: "launch";
@@ -33,7 +34,6 @@ export type PiCommandOptions = {
       spawningDenied: boolean;
       worktree: boolean;
       agent?: string;
-      acceptCommand?: string;
     }
   | { kind: "resume"; message?: string; policy: PiToolPolicy }
 );
@@ -104,7 +104,7 @@ export function buildPiCommand(options: PiCommandOptions): {
   const agentDir = options.localAgentDir && existsSync(options.localAgentDir)
     ? options.localAgentDir
     : process.env.PI_CODING_AGENT_DIR;
-  const acceptCommand = options.kind === "launch" ? options.acceptCommand : undefined;
+  const acceptCommand = options.acceptCommand;
   const scriptPreamble = [
     ...(agentDir ? [`export PI_CODING_AGENT_DIR=${shellQuote(agentDir)}`] : []),
     `export PI_DENY_TOOLS=${shellQuote(piToolPolicy.denyTools.join(","))}`,

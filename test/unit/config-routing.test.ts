@@ -71,7 +71,9 @@ describe("resolveModelPlan", () => {
     assert.equal(configured.model, "config/worker");
     assert.equal(configured.source, "config-role");
     assert.equal(resolveModelPlan({ ...base, configModels: { worker: "config/short" } }).model, "config/short");
-    const parent = resolveModelPlan({ ...base, agentName: "scout" });
+    const parent = resolveModelPlan({
+      ...base, agentName: "scout", configModels: { ...base.configModels, default: "config/default" },
+    });
     assert.equal(parent.model, "parent/base");
     assert.equal(parent.source, "parent");
     assert.throws(() => resolveModelPlan({ ...base, agentName: undefined, parentModel: undefined }), /Unable to determine a model/);

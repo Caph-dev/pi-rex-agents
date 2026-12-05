@@ -2,11 +2,7 @@ import type { AgentToolResult, ExtensionAPI, Theme, ToolRenderResultOptions } fr
 import { Box, Text } from "@earendil-works/pi-tui";
 import { formatAcceptLine } from "../core/accept.ts";
 import { oneLine } from "../core/host-text.ts";
-import {
-  REX_RESULT_MESSAGE_TYPE,
-  REX_STATUS_MESSAGE_TYPE,
-  type SubagentResultDetails,
-} from "../core/runner.ts";
+import { REX_RESULT_MESSAGE_TYPE, type SubagentResultDetails } from "../core/runtime.ts";
 import { formatShortDuration } from "./widget.ts";
 
 export function registerRexMessageRenderers(pi: ExtensionAPI): void {
@@ -20,58 +16,36 @@ export function registerRexMessageRenderers(pi: ExtensionAPI): void {
         return box;
       }
 
-      const bgRole =
-        details.outcome === "failed"
-          ? "toolErrorBg"
-          : details.outcome === "cancelled"
-            ? "customMessageBg"
-            : details.outcome === "help-request"
-              ? "customMessageBg"
-              : "toolSuccessBg";
-
-      const badgeColor =
-        details.outcome === "failed"
-          ? "error"
-          : details.outcome === "help-request" || details.outcome === "cancelled"
-            ? "warning"
-            : "success";
-
-      const badge =
-        details.outcome === "completed"
-          ? "✓"
-          : details.outcome === "help-request"
-            ? "?"
-            : details.outcome === "cancelled"
-              ? "⊘"
-              : "✗";
+      const style = {
+        completed: { badge: "✓", color: "success", background: "toolSuccessBg" },
+        failed: { badge: "✗", color: "error", background: "toolErrorBg" },
+        cancelled: { badge: "⊘", color: "warning", background: "customMessageBg" },
+        "help-request": { badge: "?", color: "warning", background: "customMessageBg" },
+      } as const;
+      const { badge, color, background } = style[details.outcome];
 
       const dur = formatShortDuration(details.durationMs);
+      const model = details.model ? `${details.model} [${details.thinking}]` : "session model";
       const header =
-        theme.fg(badgeColor, `${badge} `) +
+        theme.fg(color, `${badge} `) +
         theme.bold(theme.fg("accent", oneLine(details.name))) +
         (details.agent ? theme.fg("dim", ` (${details.agent})`) : "") +
-        theme.fg("muted", ` · ${details.model} [${details.thinking}] · ${dur}`);
+        theme.fg("muted", ` · ${model} · ${dur}`);
 
       const lines: string[] = [header];
 
       if (details.acceptResult && details.acceptResult.verdict !== "none") {
         lines.push(theme.fg("dim", formatAcceptLine(details.acceptResult)));
       }
-      if (details.worktree) {
-        lines.push(
-          theme.fg(
-            "dim",
-            `worktree: ${details.worktree.branch} (${details.worktree.cleanState}, +${details.worktree.commitsAhead ?? 0} commits) → ${details.worktree.path}`,
-          ),
-        );
+      const worktree = details.worktree;
+      if (worktree) {
+        const git = `${worktree.cleanState}, +${worktree.commitsAhead ?? "?"} commits`;
+        lines.push(theme.fg("dim", `worktree: ${worktree.branch} (${git}) → ${worktree.path}`));
       }
 
-      const body =
-        details.outcome === "help-request"
-          ? details.pingMessage ?? "(help requested)"
-          : details.outcome === "failed"
-            ? details.errorMessage ?? details.summary
-            : details.summary;
+      let body = details.summary;
+      if (details.outcome === "help-request") body = details.pingMessage ?? "(help requested)";
+      if (details.outcome === "failed") body = [details.errorMessage, details.summary].filter(Boolean).join("\n\n");
 
       if (options.expanded) {
         if (body) lines.push("", body);
@@ -85,18 +59,11 @@ export function registerRexMessageRenderers(pi: ExtensionAPI): void {
         lines.push(theme.fg("dim", `Ctrl+O to expand · id=${details.id}`));
       }
 
-      const box = new Box(1, 0, (s) => theme.bg(bgRole, s));
+      const box = new Box(1, 0, (s) => theme.bg(background, s));
       box.addChild(new Text(lines.join("\n"), 0, 0));
       return box;
     },
   );
-
-  pi.registerMessageRenderer(REX_STATUS_MESSAGE_TYPE, (message, _options, theme: Theme) => {
-    const box = new Box(1, 0, (s) => theme.bg("customMessageBg", s));
-    const text = typeof message.content === "string" ? message.content : JSON.stringify(message.details ?? {});
-    box.addChild(new Text(theme.fg("warning", text), 0, 0));
-    return box;
-  });
 }
 
 export function renderToolTextResult(
@@ -110,10 +77,10 @@ export function renderToolTextResult(
 }
 
 export function renderRexAgentCall(
-  args: { name?: string; agent?: string; model?: string; worktree?: { branch?: string } | null },
+  args: { name?: string; agent?: string; model?: string; worktree?: { branch?: string } | null; resumeSession?: string },
   theme: Theme,
 ): Text {
-  const label = oneLine(args.name ?? "rex-agent");
+  const label = oneLine(args.name ?? (args.resumeSession ? "Resume" : "rex-agent"));
   const extras: string[] = [];
   if (args.agent) extras.push(`agent=${args.agent}`);
   if (args.model) extras.push(`model=${args.model}`);

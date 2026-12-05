@@ -1,35 +1,29 @@
 ---
 name: pi-rex-agents
-description: Operating guide for orchestrating asynchronous Pi and multi-CLI subagents inside Rex using rex_agent*, rex_worktree_*, and /rex-* commands.
+description: Delegate asynchronous Pi subagents and manage Git worktrees in Rex.
 ---
 
-# Pi Rex Agents Operating Guide
+# Pi Rex Agents
 
-Use the `rex_agents` tool namespace (`rex_agent`, `rex_agent_list`, `rex_agent_resume`, `rex_agent_send`, `rex_agent_stop`, `rex_worktree_list`, `rex_worktree_remove`, `rex_agent_write_models`) to delegate parallel investigation, coding, review, and isolated worktree tasks inside Rex.
+- `rex_agent({ name, task, agent })` starts a child and returns its run ID, Rex block, and session path. Continue parent work while the child runs. Wait for the automatic `rex_agent_result` instead of polling.
+- `rex_agent_list({})` shows visible roles, active runs, and managed worktrees.
+- `rex_agent_stop({ id, scope })` uses `"turn"` to send Escape and leave the session open or `"run"` to cancel. An unambiguous `name` also works.
+- `rex_worktree_remove({ target, preserve? })` removes an inactive managed worktree and closes its Rex session. Use `preserve: true` to make a local WIP commit before removing a dirty worktree.
 
-## Core Rules
+Use `scout` to gather evidence, `planner` to design the change, `worker` to implement it, and `reviewer` to check the result. Skip steps that add little value for a small task. Use distinct `worktree: { branch, base? }` checkouts for parallel writers. Review changes before removing the worktrees. `fork: true` gives a child the parent transcript.
 
-1. **Async delegation, never poll**: `rex_agent` returns immediately with an `id`, Rex `sessionId`, and `blockId`. Do NOT sleep or poll in a loop — completion arrives automatically as a `rex_agent_result` message.
-2. **Choose models intentionally**:
-   - Use `model: "task:<category>"` (`coding`, `review`, `recon`, `qa`, `architecture`, `docs`) once initialized via `/rex-init`. Bundled roles already set `task`: scout is recon, worker is coding, reviewer is review, planner is architecture. Omit `model` to use that category.
-   - Or pass an explicit `provider/model-id` (or comma-separated fallback list for non-worktree runs) and `thinking` (`minimal`/`low` for recon, `medium` for coding, `high`/`xhigh` for review & architecture).
-   - For independent cross-family review, select a model from a different provider/family than the author.
-3. **Parallel writes require isolated worktrees**:
-   - Pass `worktree: { branch: "feat/my-task", base: "HEAD" }` so each parallel writer gets an isolated Git worktree and its own Rex session.
-   - Read-only scouts/reviewers run in grouped `Agents` tabs inside the current Rex session (up to 4 panes per tab).
-   - Never push, merge, or force-delete branches inside workers; use `rex_worktree_list` and `rex_worktree_remove` (with `preserve: true` if WIP commit is needed) from the parent after review.
-4. **Accept checks**:
-   - Pass `accept: { run: "npm test" }` to make the child verify before finishing AND have the parent independently re-verify on completion.
-5. **Control & recovery**:
-   - `rex_agent_stop({ id | name, scope: "turn" | "run" })` requires `scope`. `turn` sends Escape and leaves the session open. `run` stops the child. A specialist shuts down through its inbox. Any other run is cancelled.
-   - `rex_agent_resume({ sessionPath, message, autoExit })`: resumes a prior Pi child session with its saved `.policy.json` tool restrictions (refuses managed worktree sessions; continue those in their retained Rex session).
-   - `rex_agent_send` delivers the next task to an idle specialist. `mode: "task"` returns the result and exits. `mode: "interactive"` stays open until `/rex-done`. `mode: "specialist"` stays open for the next task.
+Omit `model` to use the role's frontmatter model, then its `models.<role>` preference, then the parent model. To override it, pass one exact `provider/model-id`. Thinking resolves from explicit `thinking`, config role preference, role frontmatter, then the parent. Role files own their tools, skills, and prompt.
 
-## Slash Commands
+`mode: "task"` finishes automatically when the work settles. `mode: "interactive"` waits for `/rex-done` or `rex_agent_done({ summary?, close? })`. The bundled planner defaults to interactive. Set `accept: { run: "npm test" }` when the result should pass a command both in the child and during independent parent verification.
 
-- `/rex-agent <role> <task>` or `/rex-agent list`
-- `/rex-agents` lists running children. Focus the block, interrupt the turn, stop the run, or copy the resume command from that list.
-- `/rex-worktree <branch> [task]` | `/rex-worktree list` | `/rex-worktree remove <target> [--preserve]`
-- `/rex-init` (imports `herdr-agents/config.json` when that file can be read, `--draft` to pick models, `--import-herdr`, `--resume-rules` for the Rex `init.lua` OSC 7577 snippet)
-- `/rex-plan <goal>`
-- `/rex-iterate <task>`
+A blocked child can ask for guidance with `rex_agent_ping({ message })`. Continue an ordinary child with `rex_agent({ resumeSession, task })`, passing the earlier `.jsonl` path and a follow-up prompt. Resume requires the saved launch policy. Continue a managed worktree child inside its retained Rex session.
+
+## Commands
+
+- `/rex-agent <role> <task>` starts a role. `/rex-agent list` shows the overview.
+- `/rex-agents` lists running children and offers focus, interrupt, stop, and copy resume command actions.
+- `/rex-worktree <branch> [task]` opens a forked interactive worktree. Use `/rex-worktree list` and `/rex-worktree remove <target> [--preserve]` for cleanup.
+- `/rex-init` sets role models with approval.
+- `/rex-doctor` checks the setup.
+
+In a child, `/rex-done [summary]` returns the result to the parent.

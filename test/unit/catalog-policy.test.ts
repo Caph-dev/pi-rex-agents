@@ -12,6 +12,7 @@ import {
 } from "../../src/core/catalog.ts";
 import {
   allocateChildSessionFile,
+  getLaunchPolicyPath,
   readLaunchPolicy,
   seedChildSessionFile,
   writeLaunchPolicy,
@@ -106,6 +107,7 @@ describe("Catalog precedence, deny-tools & session launch policy", () => {
   it("denies orchestration tools for spawning:false and trims explicit tool names", () => {
     const deniedAll = resolveDenyTools({ spawning: false });
     assert.deepEqual([...deniedAll], PARENT_ORCHESTRATION_TOOLS);
+    assert.deepEqual([...deniedAll], ["rex_agent", "rex_agent_list", "rex_agent_stop", "rex_worktree_remove"]);
 
     const denied = resolveDenyTools({ denyTools: " subagent, rex_worktree_remove, , custom_tool " });
     assert.deepEqual([...denied], ["subagent", "rex_worktree_remove", "custom_tool"]);
@@ -143,5 +145,7 @@ describe("Catalog precedence, deny-tools & session launch policy", () => {
     assert.equal(policy.owner, "pi-rex-agents");
     assert.equal(policy.spawningDenied, true);
     assert.deepEqual(policy.denyTools, ["rex_agent"]);
+    writeFileSync(getLaunchPolicyPath(childSession), JSON.stringify({ ...policy, denyTools: null }));
+    assert.throws(() => readLaunchPolicy(childSession), /Invalid denyTools field/);
   });
 });

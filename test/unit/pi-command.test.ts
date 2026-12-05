@@ -192,6 +192,7 @@ describe("buildPiCommand", () => {
       depth: 2,
       message: "  Check the second module.  ",
       policy: readLaunchPolicy(sessionFile),
+      acceptCommand: "npm test",
     });
     assert.deepEqual(args, [
       "--session", sessionFile, "-e", childEntryPath, "--name", "Resume review", "--tools", savedPolicy.tools,
@@ -203,6 +204,7 @@ describe("buildPiCommand", () => {
     assert.equal(childEnv.PI_REX_AGENT_AGENT, "scout");
     assert.equal(childEnv.PI_REX_AGENT_MODE, "interactive");
     assert.equal(childEnv.PI_REX_AGENT_CLOSE_ON_DONE, "0");
+    assert.equal(childEnv.PI_REX_AGENT_ACCEPT_CMD, "npm test");
   });
 
   it("launches the PATH-only Pi with fresh Rex exports and records its failing exit", () => {

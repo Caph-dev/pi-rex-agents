@@ -1,19 +1,7 @@
 import type { BlockInspection } from "../rex/client.ts";
 
-export type SubagentProjectedLabel =
-  | "starting"
-  | "active"
-  | "waiting for you"
-  | "waiting on child"
-  | "interrupted"
-  | "stalled"
-  | "running"
-  | "cancelling…"
-  | "cancel unconfirmed"
-  | "finalizing"
-  | "completed"
-  | "failed"
-  | "cancelled";
+type TerminalStatus = "completed" | "failed" | "cancelled";
+export type SubagentStatus = "starting" | "running" | "waiting" | "stopping" | TerminalStatus;
 
 export interface ActivitySnapshot {
   ts: number;
@@ -27,20 +15,16 @@ export interface SubagentLifecycle {
   startedAt: number;
   stateSince: number;
   frozenElapsedMs?: number;
-  unhealthySince?: number;
   interruptRequestedAt?: number;
   cancelRequestedAt?: number;
-  cancelUnconfirmed: boolean;
-  completionDetectedAt?: number;
+  terminalOutcome?: TerminalStatus;
   delivery: "pending" | "delivered" | "suppressed";
-  terminalOutcome?: "completed" | "failed" | "cancelled";
-  lastPane?: BlockInspection;
   lastActivity?: ActivitySnapshot;
-  stalledNotified: boolean;
+  lastPane?: BlockInspection;
 }
 
 export interface LifecycleProjection {
-  label: SubagentProjectedLabel;
+  status: SubagentStatus;
   detail?: string;
   isActive: boolean;
   isTerminal: boolean;
@@ -49,243 +33,65 @@ export interface LifecycleProjection {
 }
 
 export function createLifecycle(now = Date.now()): SubagentLifecycle {
-  return {
-    startedAt: now,
-    stateSince: now,
-    cancelUnconfirmed: false,
-    delivery: "pending",
-    stalledNotified: false,
-  };
+  return { startedAt: now, stateSince: now, delivery: "pending" };
 }
 
 export function markInterruptRequested(lc: SubagentLifecycle, now = Date.now()): SubagentLifecycle {
-  return {
-    ...lc,
-    interruptRequestedAt: now,
-    stateSince: now,
-  };
+  return update(lc, { interruptRequestedAt: now }, now);
 }
 
 export function markCancelRequested(lc: SubagentLifecycle, now = Date.now()): SubagentLifecycle {
-  return {
-    ...lc,
-    cancelRequestedAt: lc.cancelRequestedAt ?? now,
-    cancelUnconfirmed: false,
-    stateSince: now,
-  };
+  return update(lc, { cancelRequestedAt: lc.cancelRequestedAt ?? now }, now);
 }
 
-export function markCancelUnconfirmed(lc: SubagentLifecycle, now = Date.now()): SubagentLifecycle {
-  return {
-    ...lc,
-    cancelUnconfirmed: true,
-    stateSince: now,
-  };
+export function markTerminalOutcome(lc: SubagentLifecycle, terminalOutcome: TerminalStatus, now = Date.now()): SubagentLifecycle {
+  return { ...lc, terminalOutcome, stateSince: now, frozenElapsedMs: Math.max(0, now - lc.startedAt) };
 }
 
-export function markCompletionDetected(lc: SubagentLifecycle, now = Date.now()): SubagentLifecycle {
-  if (lc.completionDetectedAt !== undefined) return lc;
-  return {
-    ...lc,
-    completionDetectedAt: now,
-    frozenElapsedMs: now - lc.startedAt,
-    stateSince: now,
-  };
-}
-
-export function markTerminalOutcome(
-  lc: SubagentLifecycle,
-  outcome: "completed" | "failed" | "cancelled",
-  now = Date.now(),
-): SubagentLifecycle {
-  return {
-    ...lc,
-    terminalOutcome: outcome,
-    frozenElapsedMs: lc.frozenElapsedMs ?? now - lc.startedAt,
-    stateSince: now,
-  };
-}
-
-export function markDelivery(
-  lc: SubagentLifecycle,
-  delivery: "pending" | "delivered" | "suppressed",
-): SubagentLifecycle {
-  return {
-    ...lc,
-    delivery,
-  };
-}
-
-export function observeActivity(
-  lc: SubagentLifecycle,
-  snapshot: ActivitySnapshot,
-  now = Date.now(),
-): SubagentLifecycle {
+export function observeActivity(lc: SubagentLifecycle, snapshot: ActivitySnapshot, now = Date.now()): SubagentLifecycle {
   if (lc.lastActivity && snapshot.ts < lc.lastActivity.ts) return lc;
-  if (lc.interruptRequestedAt !== undefined && snapshot.ts <= lc.interruptRequestedAt) {
-    return lc;
-  }
-  const clearedInterrupt =
-    snapshot.state === "active" &&
-    lc.interruptRequestedAt !== undefined &&
-    snapshot.ts > lc.interruptRequestedAt
-      ? undefined
-      : lc.interruptRequestedAt;
-  const changed =
-    lc.lastActivity?.state !== snapshot.state ||
-    lc.lastActivity?.toolName !== snapshot.toolName;
-  return {
-    ...lc,
-    interruptRequestedAt: clearedInterrupt,
+  if (lc.interruptRequestedAt !== undefined && snapshot.ts <= lc.interruptRequestedAt) return lc;
+  return update(lc, {
     lastActivity: snapshot,
-    unhealthySince: lc.lastActivity?.ts === snapshot.ts ? lc.unhealthySince : undefined,
-    stateSince: changed ? now : lc.stateSince,
-  };
+    interruptRequestedAt: snapshot.state === "active" ? undefined : lc.interruptRequestedAt,
+  }, now);
 }
 
-export function observeBlockInspection(
-  lc: SubagentLifecycle,
-  inspection: BlockInspection,
-  now = Date.now(),
-): { lifecycle: SubagentLifecycle; stallTransition: "entered" | "recovered" | null } {
-  const prevLabel = projectLifecycle(lc, now).label;
-  let next: SubagentLifecycle = { ...lc, lastPane: inspection };
-
-  if (inspection.kind === "present" && inspection.alive) {
-    next.unhealthySince = undefined;
-  } else if (inspection.kind !== "present") {
-    next.unhealthySince ??= now;
-  }
-
-  const nextLabel = projectLifecycle(next, now).label;
-  if (nextLabel !== prevLabel) {
-    next.stateSince = now;
-  }
-
-  let stallTransition: "entered" | "recovered" | null = null;
-  if (nextLabel === "stalled" && !next.stalledNotified) {
-    next.stalledNotified = true;
-    stallTransition = "entered";
-  } else if (nextLabel !== "stalled" && next.stalledNotified) {
-    next.stalledNotified = false;
-    stallTransition = "recovered";
-  }
-
-  return { lifecycle: next, stallTransition };
+export function observeBlockInspection(lc: SubagentLifecycle, lastPane: BlockInspection, now = Date.now()): SubagentLifecycle {
+  return update(lc, { lastPane }, now);
 }
 
-const STALL_GRACE_MS = 10_000;
+function update(lc: SubagentLifecycle, changes: Partial<SubagentLifecycle>, now: number): SubagentLifecycle {
+  const prev = projectLifecycle(lc, now);
+  const next = { ...lc, ...changes };
+  const { status, detail } = projectLifecycle(next, now);
+  if (prev.status !== status || prev.detail !== detail) next.stateSince = now;
+  return next;
+}
+
+type DisplayState = Pick<LifecycleProjection, "status" | "detail" | "isActive">;
+
+function displayState(lc: SubagentLifecycle): DisplayState {
+  if (lc.terminalOutcome) return { status: lc.terminalOutcome, isActive: false };
+  if (lc.cancelRequestedAt !== undefined) return { status: "stopping", isActive: false };
+  const activity = lc.lastActivity;
+  if (lc.interruptRequestedAt !== undefined || activity?.state === "interrupted") {
+    return { status: "waiting", detail: "interrupted", isActive: false };
+  }
+  if (activity?.state === "waiting-child") return { status: "waiting", detail: "waiting on child", isActive: true };
+  if (activity?.state === "waiting-user") return { status: "waiting", detail: "waiting for you", isActive: false };
+  const pane = lc.lastPane?.kind === "present" && lc.lastPane.alive ? lc.lastPane : undefined;
+  if (activity?.state === "active" || pane) {
+    return { status: "running", detail: activity?.toolName ?? pane?.foregroundName, isActive: true };
+  }
+  return { status: "starting", isActive: true };
+}
 
 export function projectLifecycle(lc: SubagentLifecycle, now = Date.now()): LifecycleProjection {
-  const elapsedMs = lc.frozenElapsedMs ?? Math.max(0, now - lc.startedAt);
-  const stateDurationMs = Math.max(0, now - lc.stateSince);
-
-  if (lc.terminalOutcome) {
-    return {
-      label: lc.terminalOutcome,
-      isActive: false,
-      isTerminal: true,
-      elapsedMs,
-      stateDurationMs,
-    };
-  }
-
-  if (lc.completionDetectedAt !== undefined) {
-    return {
-      label: "finalizing",
-      isActive: false,
-      isTerminal: false,
-      elapsedMs,
-      stateDurationMs,
-    };
-  }
-
-  if (lc.cancelRequestedAt !== undefined) {
-    return {
-      label: lc.cancelUnconfirmed ? "cancel unconfirmed" : "cancelling…",
-      isActive: false,
-      isTerminal: false,
-      elapsedMs,
-      stateDurationMs,
-    };
-  }
-
-  if (lc.unhealthySince !== undefined && now - lc.unhealthySince >= STALL_GRACE_MS) {
-    return {
-      label: "stalled",
-      isActive: false,
-      isTerminal: false,
-      elapsedMs,
-      stateDurationMs: now - lc.unhealthySince,
-    };
-  }
-
-  if (lc.interruptRequestedAt !== undefined) {
-    return {
-      label: "interrupted",
-      isActive: false,
-      isTerminal: false,
-      elapsedMs,
-      stateDurationMs: now - lc.interruptRequestedAt,
-    };
-  }
-
-  if (lc.lastActivity) {
-    if (lc.lastActivity.state === "active") {
-      return {
-        label: "active",
-        detail: lc.lastActivity.toolName,
-        isActive: true,
-        isTerminal: false,
-        elapsedMs,
-        stateDurationMs,
-      };
-    }
-    if (lc.lastActivity.state === "waiting-child") {
-      return {
-        label: "waiting on child",
-        isActive: true,
-        isTerminal: false,
-        elapsedMs,
-        stateDurationMs,
-      };
-    }
-    if (lc.lastActivity.state === "waiting-user") {
-      return {
-        label: "waiting for you",
-        isActive: false,
-        isTerminal: false,
-        elapsedMs,
-        stateDurationMs,
-      };
-    }
-    if (lc.lastActivity.state === "interrupted") {
-      return {
-        label: "interrupted",
-        isActive: false,
-        isTerminal: false,
-        elapsedMs,
-        stateDurationMs,
-      };
-    }
-  }
-
-  if (lc.lastPane?.kind === "present" && lc.lastPane.alive) {
-    return {
-      label: "running",
-      detail: lc.lastPane.foregroundName,
-      isActive: true,
-      isTerminal: false,
-      elapsedMs,
-      stateDurationMs,
-    };
-  }
-
   return {
-    label: "starting",
-    isActive: true,
-    isTerminal: false,
-    elapsedMs,
-    stateDurationMs,
+    ...displayState(lc),
+    isTerminal: lc.terminalOutcome !== undefined,
+    elapsedMs: lc.frozenElapsedMs ?? Math.max(0, now - lc.startedAt),
+    stateDurationMs: Math.max(0, now - lc.stateSince),
   };
 }

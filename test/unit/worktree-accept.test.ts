@@ -8,7 +8,9 @@ import { formatAcceptLine, verifyAcceptInParent } from "../../src/core/accept.ts
 import {
   createManagedWorktree,
   inspectWorktree,
+  readWorktreeRegistry,
   removeManagedWorktree,
+  upsertWorktreeRecord,
 } from "../../src/core/worktree.ts";
 
 describe("Managed Git worktrees and accept checks", () => {
@@ -45,6 +47,7 @@ describe("Managed Git worktrees and accept checks", () => {
     });
     assert.ok(existsSync(wt.path));
     assert.equal(wt.branch, "ticket/1");
+    assert.equal(readWorktreeRegistry(agentDir)[0]?.status, "active");
 
     // Make dirty change inside worktree
     writeFileSync(join(wt.path, "dirty.txt"), "wip\n");
@@ -91,7 +94,6 @@ describe("Managed Git worktrees and accept checks", () => {
     // Succeeds with preserve=true, kills rex session callback, keeps branch
     let killedSession: string | undefined;
     wt.rexSessionId = "session:wt-mock";
-    const { upsertWorktreeRecord } = await import("../../src/core/worktree.ts");
     upsertWorktreeRecord(wt, agentDir);
 
     const removed = await removeManagedWorktree({
@@ -108,6 +110,7 @@ describe("Managed Git worktrees and accept checks", () => {
     assert.ok(removed.wipCommitSha);
     assert.equal(killedSession, "session:wt-mock");
     assert.equal(existsSync(wt.path), false);
+    assert.equal(readWorktreeRegistry(agentDir)[0]?.status, "removed");
     // Branch must still exist (never force-deleted!)
     const branches = execFileSync("git", ["branch", "--list", "ticket/1"], { cwd: repoDir, encoding: "utf8" });
     assert.ok(branches.includes("ticket/1"));

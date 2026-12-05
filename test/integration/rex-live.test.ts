@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { waitForCompletion } from "../../src/core/completion.ts";
+import { createRuntimeState } from "../../src/core/runtime.ts";
 import { inspectRexBlock, RexClient } from "../../src/rex/client.ts";
 import { RexSurfaceProvider } from "../../src/rex/surface.ts";
 
@@ -41,30 +42,26 @@ describe("Live Rex server integration (isolated disposable session)", () => {
     assert.ok(testSessionId);
     assert.ok(parentBlockId);
     process.env.REX_BLOCK = parentBlockId;
-
-    const g = globalThis as Record<symbol, Map<string, unknown> | undefined>;
-    g[Symbol.for("pi-rex-agents:agents-windows")]?.clear();
   });
 
   afterEach(async () => {
     if (origRexBlock === undefined) delete process.env.REX_BLOCK;
     else process.env.REX_BLOCK = origRexBlock;
 
-    if (testSessionId) {
-      await client.killSession(testSessionId).catch(() => {});
-      const sessions = await client.listSessions().catch(() => []);
-      assert.equal(
-        sessions.some((s) => s.session_id === testSessionId),
-        false,
-        `Disposable Rex session ${testSessionId} was not cleaned up`,
-      );
+    try {
+      if (testSessionId) {
+        await client.killSession(testSessionId);
+        assert.ok(!(await client.listSessions()).some((s) => s.session_id === testSessionId),
+          `Disposable Rex session ${testSessionId} was not cleaned up`);
+      }
+    } finally {
       testSessionId = undefined;
+      rmSync(tempDir, { recursive: true, force: true });
     }
-    rmSync(tempDir, { recursive: true, force: true });
   });
 
   it("creates grouped Agents windows (maxPerTab=2), captures exit code, and sends Escape", async () => {
-    const surface = new RexSurfaceProvider({ client });
+    const surface = new RexSurfaceProvider({ client, state: createRuntimeState() });
     const paneConfig = { mode: "grouped" as const, direction: "right" as const, maxPerTab: 2 };
 
     // 1. Direct command launch with exit.on_completion=false

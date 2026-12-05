@@ -1,14 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
-import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
+import { describe, it } from "node:test";
+import type { Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { createLifecycle, markInterruptRequested, observeActivity, observeBlockInspection } from "../../src/core/lifecycle.ts";
-import { INITIAL_IDLE_REMINDER, type AgentMode } from "../../src/core/mode.ts";
-import type { RunningSubagent } from "../../src/core/runner.ts";
-import { createRexAgentsExtension } from "../../src/extension/index.ts";
+import { createLifecycle, markCancelRequested, markInterruptRequested, observeActivity, observeBlockInspection } from "../../src/core/lifecycle.ts";
+import type { AgentMode } from "../../src/core/mode.ts";
+import type { RunningSubagent } from "../../src/core/runtime.ts";
 import { buildWidgetHeaderLine, renderSubagentWidgetLines } from "../../src/extension/widget.ts";
 
 const mockTheme = {
@@ -37,25 +33,14 @@ function makeRun(id: string, name: string, interrupted: boolean, mode: AgentMode
     sessionFile: "/tmp/s.jsonl",
     sentinelFile: "/tmp/s.done",
     mode,
-    interactive: mode === "interactive",
     closeOnDone: true,
-    idleReminder: INITIAL_IDLE_REMINDER,
     plan: { model: "p/m", provider: "p", modelId: "m", thinking: "low", source: "explicit" },
     lifecycle: lc,
     abortController: new AbortController(),
   };
 }
 
-describe("Widget width invariants, amber border & tool/command registration", () => {
-  let agentDir: string;
-
-  beforeEach(() => {
-    agentDir = mkdtempSync(join(tmpdir(), "rex-widget-test-"));
-  });
-
-  afterEach(() => {
-    rmSync(agentDir, { recursive: true, force: true });
-  });
+describe("Widget width, statuses, and border colors", () => {
 
   it("respects visibleWidth(line) <= width at widths 40, 80, and 120", () => {
     const runs = [
@@ -84,7 +69,7 @@ describe("Widget width invariants, amber border & tool/command registration", ()
       createLifecycle(1_000),
       { kind: "present", observedAt: 2_000, alive: true, ended: false },
       2_000,
-    ).lifecycle;
+    );
     user.lifecycle = observeActivity(running, { ts: 2_100, state: "waiting-user" }, 2_100);
 
     const child = makeRun("child", "worker", false);
@@ -123,44 +108,12 @@ describe("Widget width invariants, amber border & tool/command registration", ()
     assert.ok(openOnlyHeader.includes("<warning>"));
   });
 
-  it("registers 6 rex_agents tools and 5 rex-* commands", () => {
-    const registeredTools: Array<{ name: string; namespace?: { name: string } }> = [];
-    const registeredCommands: string[] = [];
-    const registeredRenderers: string[] = [];
-
-    const mockPi = {
-      registerTool: (def: { name: string; namespace?: { name: string } }) =>
-        registeredTools.push(def),
-      registerCommand: (name: string) => registeredCommands.push(name),
-      registerMessageRenderer: (name: string) => registeredRenderers.push(name),
-      on: () => () => {},
-      events: { on: () => () => {} },
-    } as unknown as ExtensionAPI;
-
-    const ext = createRexAgentsExtension({ agentDir });
-    ext(mockPi);
-
-    const toolNames = registeredTools.map((t) => t.name).sort();
-    assert.deepEqual(
-      toolNames,
-      [
-        "rex_agent",
-        "rex_agent_list",
-        "rex_agent_resume",
-        "rex_agent_stop",
-        "rex_worktree_list",
-        "rex_worktree_remove",
-      ].sort(),
-    );
-
-    for (const t of registeredTools) {
-      assert.equal(t.namespace?.name, "rex_agents");
-    }
-
-    assert.deepEqual(
-      registeredCommands.sort(),
-      ["rex-agent", "rex-agents", "rex-doctor", "rex-init", "rex-worktree"],
-    );
-    assert.deepEqual(registeredRenderers.sort(), ["rex_agent_result", "rex_agent_status"]);
+  it("shows running details and a stopping status", () => {
+    const running = makeRun("running", "scout", false);
+    const stopping = makeRun("stopping", "worker", false);
+    stopping.lifecycle = markCancelRequested(stopping.lifecycle, 3_000);
+    const lines = renderSubagentWidgetLines([running, stopping], 80, mockTheme, 5_000);
+    assert.match(lines[1], /running · bash/);
+    assert.match(lines[2], /stopping…/);
   });
 });

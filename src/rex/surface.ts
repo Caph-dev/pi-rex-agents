@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { PanePlacementMode, PaneSplitDirection, RexAgentsConfig } from "../core/config.ts";
 import { NEXT_STEP_DOCTOR, appendNextStep, shellQuote } from "../core/host-text.ts";
+import { getSharedRuntimeState, type RuntimeState } from "../core/runtime.ts";
 import { inspectRexBlock, RexCliError, RexClient, type BlockInspection } from "./client.ts";
 
 type PaneConfig = RexAgentsConfig["panes"];
@@ -31,24 +32,8 @@ export interface LaunchedSurface {
   worktreeSession: boolean;
 }
 
-interface OwnedAgentsWindow {
-  sessionId: string;
-  blocks: string[];
-}
-
-const globalState = globalThis as Record<symbol, unknown>;
-const ownedWindows = (globalState[Symbol.for("pi-rex-agents:agents-windows")] ??= new Map()) as Map<string, OwnedAgentsWindow>;
-const queue = (globalState[Symbol.for("pi-rex-agents:placement-queue")] ??= { tail: Promise.resolve() }) as { tail: Promise<void> };
+type PlacementState = Pick<RuntimeState, "agentsWindows" | "placementTail">;
 const CONTROL_OPTIONS = { timeoutMs: 5_000 };
-
-function enqueuePlacement<T>(signal: AbortSignal | undefined, create: () => Promise<T>): Promise<T> {
-  const next = queue.tail.then(() => {
-    if (signal?.aborted) throw new RexCliError("Surface creation aborted", "aborted", { cause: signal.reason });
-    return create();
-  });
-  queue.tail = next.then(() => {}, () => {});
-  return next;
-}
 
 export function writeChildLaunchScript(input: {
   scriptPath: string;
@@ -88,9 +73,23 @@ export class RexSurfaceProvider {
   readonly client: RexClient;
   allowOutsideRex: boolean;
 
-  constructor({ client = new RexClient(), allowOutsideRex = false } = {}) {
+  private readonly state: PlacementState;
+
+  constructor({ client = new RexClient(), allowOutsideRex = false, state = getSharedRuntimeState() }: {
+    client?: RexClient; allowOutsideRex?: boolean; state?: PlacementState;
+  } = {}) {
     this.client = client;
     this.allowOutsideRex = allowOutsideRex;
+    this.state = state;
+  }
+
+  private enqueuePlacement(signal: AbortSignal | undefined, create: () => Promise<LaunchedSurface>): Promise<LaunchedSurface> {
+    const next = this.state.placementTail.then(() => {
+      if (signal?.aborted) throw new RexCliError("Surface creation aborted", "aborted", { cause: signal.reason });
+      return create();
+    });
+    this.state.placementTail = next.then(() => {}, () => {});
+    return next;
   }
 
   async resolveContext(signal?: AbortSignal): Promise<SurfaceContext> {
@@ -126,10 +125,10 @@ export class RexSurfaceProvider {
     try {
       const worktreeSession = Boolean(options.worktreeSession);
       writeChildLaunchScript({ ...options, unsetOsc7577: !worktreeSession });
-      if (worktreeSession) return await enqueuePlacement(options.signal, () => this.createWorktreeSession(options));
+      if (worktreeSession) return await this.enqueuePlacement(options.signal, () => this.createWorktreeSession(options));
       const ctx = await this.resolveContext(options.signal);
       const mode = options.placement ?? panes.mode;
-      return await enqueuePlacement(options.signal, () => {
+      return await this.enqueuePlacement(options.signal, () => {
         if (mode === "grouped") return this.createGroupedBlock(ctx.sessionId, options, panes);
         if (mode === "split" && ctx.parentBlockId) {
           return this.createSplitBlock(ctx.sessionId, ctx.parentBlockId, options.splitDirection ?? panes.direction, options);
@@ -186,13 +185,14 @@ export class RexSurfaceProvider {
 
   private async createGroupedBlock(sessionId: string, options: SurfaceLaunchOptions, panes: PaneConfig): Promise<LaunchedSurface> {
     const view = await this.client.sessionView(sessionId, { ...CONTROL_OPTIONS, signal: options.signal });
-    for (const [windowId, owned] of ownedWindows) {
+    const windows = this.state.agentsWindows;
+    for (const [windowId, owned] of windows) {
       if (owned.sessionId !== sessionId) continue;
       const win = view.windows.find((entry) => entry.window_id === windowId);
       const live = new Set(win?.layers?.flatMap((layer) => layer.blocks?.map((block) => block.block_id) ?? []));
       owned.blocks = owned.blocks.filter((id) => live.has(id));
       const anchor = owned.blocks.at(-1);
-      if (!anchor) ownedWindows.delete(windowId);
+      if (!anchor) windows.delete(windowId);
       if (!anchor || live.size >= panes.maxPerTab) continue;
       try {
         const launched = await this.createSplitBlock(sessionId, anchor, panes.direction, options, windowId);
@@ -200,11 +200,11 @@ export class RexSurfaceProvider {
         return launched;
       } catch (error) {
         if (!(error instanceof RexCliError && error.kind === "not_found")) throw error;
-        ownedWindows.delete(windowId);
+        windows.delete(windowId);
       }
     }
     const launched = await this.createWindowBlock(sessionId, "Agents", options);
-    ownedWindows.set(launched.windowId, { sessionId, blocks: [launched.blockId] });
+    windows.set(launched.windowId, { sessionId, blocks: [launched.blockId] });
     return launched;
   }
 

@@ -26,14 +26,7 @@ export interface AgentDefinition {
   filePath: string;
 }
 
-export const PARENT_ORCHESTRATION_TOOLS: readonly string[] = [
-  "rex_agent",
-  "rex_agent_list",
-  "rex_agent_resume",
-  "rex_agent_stop",
-  "rex_worktree_list",
-  "rex_worktree_remove",
-];
+export const PARENT_ORCHESTRATION_TOOLS = ["rex_agent", "rex_agent_list", "rex_agent_stop", "rex_worktree_remove"] as const;
 
 const CORE_DIR = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_BUNDLED_AGENTS_DIR = join(CORE_DIR, "..", "..", "agents");
@@ -54,13 +47,8 @@ function parseBool(value: string): boolean | undefined {
 
 function stripQuotes(value: string): string {
   const trimmed = value.trim();
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
-    return trimmed.slice(1, -1);
-  }
-  return trimmed;
+  return (trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))
+    ? trimmed.slice(1, -1) : trimmed;
 }
 
 export function parseAgentMarkdown(
@@ -70,7 +58,7 @@ export function parseAgentMarkdown(
 ): AgentDefinition | null {
   const normalized = content.replace(/\r\n/g, "\n");
   const stem = basename(filePath, ".md");
-  let frontmatter: Record<string, string> = {};
+  const frontmatter: Record<string, string> = Object.create(null);
   let body = normalized.trim();
 
   if (normalized.startsWith("---\n")) {
@@ -93,44 +81,23 @@ export function parseAgentMarkdown(
   const name = frontmatter.name?.trim() || stem;
   if (!name) return null;
 
-  const sessionModeRaw = frontmatter["session-mode"];
-  const sessionMode: SubagentSessionMode | undefined =
-    sessionModeRaw === "standalone" || sessionModeRaw === "lineage-only" || sessionModeRaw === "fork"
-      ? sessionModeRaw
-      : undefined;
-
-  const spModeRaw = frontmatter["system-prompt-mode"];
-  const systemPromptMode: "append" | "replace" | undefined =
-    spModeRaw === "append" || spModeRaw === "replace" ? spModeRaw : undefined;
-
-  const modeRaw = frontmatter.mode?.trim();
-  let mode: AgentMode | undefined;
-  if (modeRaw) {
-    if (!isAgentMode(modeRaw)) {
-      throw new InvalidAgentFileError(
-        `Invalid mode "${modeRaw}" in ${filePath}. Expected task or interactive.`,
-      );
-    }
-    mode = modeRaw;
+  const sessionMode = frontmatter["session-mode"];
+  const systemPromptMode = frontmatter["system-prompt-mode"];
+  const { description, model, thinking, tools, skills, cwd } = frontmatter;
+  const mode = frontmatter.mode?.trim();
+  if (mode && !isAgentMode(mode)) {
+    throw new InvalidAgentFileError(`Invalid mode "${mode}" in ${filePath}. Expected task or interactive.`);
   }
 
   return {
-    name,
-    ...(frontmatter.description ? { description: frontmatter.description } : {}),
-    ...(frontmatter.model ? { model: frontmatter.model } : {}),
-    ...(frontmatter.thinking ? { thinking: frontmatter.thinking } : {}),
-    ...(frontmatter.tools ? { tools: frontmatter.tools } : {}),
-    ...(frontmatter.skills ? { skills: frontmatter.skills } : {}),
-    ...(sessionMode ? { sessionMode } : {}),
-    ...(systemPromptMode ? { systemPromptMode } : {}),
-    ...(frontmatter.spawning !== undefined ? { spawning: parseBool(frontmatter.spawning) } : {}),
-    ...(frontmatter["deny-tools"] ? { denyTools: frontmatter["deny-tools"] } : {}),
-    ...(mode ? { mode } : {}),
-    ...(frontmatter.cwd ? { cwd: frontmatter.cwd } : {}),
-    ...(body ? { body } : {}),
+    name, description, model, thinking, tools, skills, cwd, source, filePath,
+    mode: isAgentMode(mode) ? mode : undefined,
+    sessionMode: sessionMode === "standalone" || sessionMode === "lineage-only" || sessionMode === "fork" ? sessionMode : undefined,
+    systemPromptMode: systemPromptMode === "append" || systemPromptMode === "replace" ? systemPromptMode : undefined,
+    spawning: parseBool(frontmatter.spawning ?? ""),
+    denyTools: frontmatter["deny-tools"],
+    body: body || undefined,
     disableModelInvocation: parseBool(frontmatter["disable-model-invocation"] ?? "") ?? false,
-    source,
-    filePath,
   };
 }
 
@@ -193,20 +160,10 @@ export function loadAgentDefinition(
 }
 
 export function resolveDenyTools(agentDefs: Pick<AgentDefinition, "spawning" | "denyTools"> | null | undefined): Set<string> {
-  const denied = new Set<string>();
-  if (!agentDefs) return denied;
-
-  if (agentDefs.spawning === false) {
-    for (const tool of PARENT_ORCHESTRATION_TOOLS) {
-      denied.add(tool);
-    }
-  }
-
-  if (agentDefs.denyTools) {
-    for (const item of agentDefs.denyTools.split(",")) {
-      const name = item.trim();
-      if (name) denied.add(name);
-    }
+  const denied = new Set<string>(agentDefs?.spawning === false ? PARENT_ORCHESTRATION_TOOLS : []);
+  for (const item of agentDefs?.denyTools?.split(",") ?? []) {
+    const name = item.trim();
+    if (name) denied.add(name);
   }
   return denied;
 }

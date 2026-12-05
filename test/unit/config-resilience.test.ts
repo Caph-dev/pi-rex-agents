@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { defaultRexAgentsConfig, getRexAgentsConfigPath, loadRexAgentsConfig } from "../../src/core/config.ts";
+import { createRuntimeState } from "../../src/core/runtime.ts";
 import { createRexAgentsExtension } from "../../src/extension/index.ts";
 
 type Hook = { event: string; handler: (...args: unknown[]) => void };
@@ -218,6 +219,7 @@ function install(agentDir: string, surface?: object): {
   };
   const ext = createRexAgentsExtension({
     agentDir,
+    runtime: createRuntimeState(),
     ...(surface ? { surface: surface as never } : {}),
   });
   assert.doesNotThrow(() => ext(pi as unknown as ExtensionAPI));

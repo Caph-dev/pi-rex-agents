@@ -8,11 +8,11 @@ import {
   consumeExitSidecar, waitForCompletion, writeActivitySnapshotAtomic, writeExitSidecarAtomic,
 } from "../../src/core/completion.ts";
 import {
-  createLifecycle, markCancelRequested, markInterruptRequested, observeActivity, observeBlockInspection, projectLifecycle,
+  createLifecycle, markCancelRequested, markInterruptRequested, markTerminalOutcome, observeActivity, observeBlockInspection, projectLifecycle,
 } from "../../src/core/lifecycle.ts";
 import type { BlockInspection } from "../../src/rex/client.ts";
 
-const alive = (observedAt: number): BlockInspection => ({ kind: "present", observedAt, alive: true, ended: false, foregroundName: "pi" });
+const alive = (observedAt: number, foregroundName = "pi"): BlockInspection => ({ kind: "present", observedAt, alive: true, ended: false, foregroundName });
 const ended = (exitCode: number): BlockInspection => ({ kind: "present", observedAt: Date.now(), alive: false, ended: true, exitCode });
 
 describe("Lifecycle and completion polling", () => {
@@ -22,33 +22,38 @@ describe("Lifecycle and completion polling", () => {
 
   it("keeps interrupt intent through stale activity and live process checks until new active work", () => {
     let lc = observeActivity(createLifecycle(1_000), { ts: 2_000, state: "active", toolName: "bash" }, 2_000);
-    assert.equal(projectLifecycle(lc, 2_500).label, "active");
+    assert.equal(projectLifecycle(lc, 2_500).status, "running");
     lc = markInterruptRequested(lc, 3_000);
-    lc = observeActivity(lc, { ts: 2_900, state: "active", toolName: "read" }, 3_300);
-    lc = observeBlockInspection(lc, alive(4_500), 4_500).lifecycle;
-    assert.equal(projectLifecycle(lc, 4_500).label, "interrupted");
+    lc = observeActivity(lc, { ts: 3_000, state: "active", toolName: "read" }, 3_300);
+    lc = observeBlockInspection(lc, alive(4_500), 4_500);
+    assert.equal(projectLifecycle(lc, 4_500).status, "waiting");
+    assert.equal(projectLifecycle(lc, 4_500).detail, "interrupted");
     lc = observeActivity(lc, { ts: 5_000, state: "active", toolName: "edit" }, 5_000);
-    assert.equal(projectLifecycle(lc, 5_600).label, "active");
+    assert.equal(projectLifecycle(lc, 5_600).status, "running");
     assert.equal(projectLifecycle(lc, 5_600).detail, "edit");
-    assert.equal(projectLifecycle(markCancelRequested(lc, 6_000), 6_000).label, "cancelling…");
+    assert.equal(projectLifecycle(markCancelRequested(lc, 6_000), 6_000).status, "stopping");
   });
 
-  it("projects a live process as running and detects sustained inspection failures", () => {
-    let lc = observeBlockInspection(createLifecycle(1_000), alive(1_500), 1_500).lifecycle;
-    assert.equal(projectLifecycle(lc, 1_500).label, "running");
+  it("tracks status and detail changes and freezes elapsed time on completion", () => {
+    let lc = createLifecycle(1_000);
+    assert.equal(projectLifecycle(lc).status, "starting");
+    lc = observeBlockInspection(lc, alive(1_500), 1_500);
+    assert.equal(projectLifecycle(lc, 1_500).status, "running");
     assert.equal(projectLifecycle(lc, 1_500).detail, "pi");
-    const snapshot = { ts: 1_800, state: "waiting-user" } as const;
-    lc = observeActivity(lc, snapshot, 1_800);
-    const unavailable = { kind: "unavailable", error: "timeout" } as const;
-    const first = observeBlockInspection(lc, unavailable, 2_000);
-    assert.equal(first.stallTransition, null);
-    lc = observeActivity(first.lifecycle, snapshot, 13_000);
-    const stalled = observeBlockInspection(lc, unavailable, 13_000);
-    assert.equal(stalled.stallTransition, "entered");
-    assert.equal(projectLifecycle(stalled.lifecycle, 13_000).label, "stalled");
-    const recovered = observeBlockInspection(stalled.lifecycle, alive(15_000), 15_000);
-    assert.equal(recovered.stallTransition, "recovered");
-    assert.equal(projectLifecycle(recovered.lifecycle, 15_000).label, "waiting for you");
+    lc = observeBlockInspection(lc, alive(1_700, "bash"), 1_700);
+    assert.equal(lc.stateSince, 1_700);
+    lc = observeActivity(lc, { ts: 1_800, state: "waiting-user" }, 1_800);
+    lc = observeBlockInspection(lc, { kind: "unavailable", error: "timeout" }, 13_000);
+    assert.deepEqual(projectLifecycle(lc, 13_000), {
+      status: "waiting", detail: "waiting for you", isActive: false, isTerminal: false,
+      elapsedMs: 12_000, stateDurationMs: 11_200,
+    });
+    lc = observeActivity(lc, { ts: 14_000, state: "waiting-child" }, 14_000);
+    assert.equal(projectLifecycle(lc, 15_000).isActive, true);
+    lc = markTerminalOutcome(lc, "completed", 15_000);
+    assert.deepEqual(projectLifecycle(lc, 17_000), {
+      status: "completed", isActive: false, isTerminal: true, elapsedMs: 14_000, stateDurationMs: 2_000,
+    });
   });
 
   it("prefers and consumes a sidecar ahead of the sentinel and process inspection", async () => {
@@ -114,7 +119,7 @@ describe("Lifecycle and completion polling", () => {
     await assert.rejects(waitForCompletion(ac.signal, {
       intervalMs: 5,
       inspectBlock: async () => ({ kind: "unavailable", error: "timeout" }),
-      onTick() { if (++polls === 2) ac.abort(); },
+      onBlockInspection() { if (++polls === 2) ac.abort(); },
     }), { name: "AbortError" });
     await keeper;
     const grace = new AbortController();

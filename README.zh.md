@@ -2,191 +2,60 @@
 
 [English](README.md)
 
-pi-rex-agents 在 Rex 里启动一个子编码代理，并把结果交回启动它的 Pi 会话。
+## 快速开始
 
-## 先跑一次
-
-1. 安装这个包。
-
-```bash
-pi install npm:pi-rex-agents
-```
-
-2. 在 Rex 里启动 Pi。
-3. 让 scout 查看仓库里的一个位置。
+运行 `pi install npm:pi-rex-agents` 安装，在 Rex 中启动 Pi，然后输入：
 
 ```text
-/rex-agent scout Where is the config loaded?
+/rex-agent scout 配置在哪里加载？
 ```
 
-父会话收到一条已完成的结果。 <!-- behavior: literal pi is the stub that was only on the parent PATH -->
+子代理在 Rex 窗格中运行，结果会自动返回父会话。使用 `/rex-doctor` 检查 Rex 连接、Pi 程序、配置和角色模型。
 
-```text
-✓ scout (scout) · <model> [<thinking>] · <duration>
-<一行摘要>
-Ctrl+O to expand · id=<id>
-```
+## 核心概念
 
-## 概念
+- **角色。** `scout` 负责调查，`planner` 负责设计，`worker` 负责编码，`reviewer` 负责审查。角色定义使用 Markdown，查找顺序为项目的 `.pi/agents`、Pi 代理目录下的 `agents`、最后是内置角色。文件头可指定工具、技能和默认值，正文为非完整上下文派生任务提供角色提示词。
+- **模式。** `task` 是默认模式，在任务完成后自动报告。`interactive` 会保持打开，直到执行 `/rex-done` 或 `rex_agent_done`。内置 `planner` 默认使用交互模式。失败的窗格会保留以便排查。
+- **托管 Git 工作树。** 工作树任务使用新分支、独立检出目录和专用 Rex 会话。清理前先审查结果。只能移除未在执行任务的工作树，且父会话的当前目录必须包含主检出目录。使用 `preserve: true` 或 `--preserve` 可先提交未保存的改动。移除工作树会保留分支。
+- **验收检查。** 传入 `accept: { run: "npm test", timeoutMs: 120000 }` 后，子代理在完成前检查，父代理在成功完成后从子代理工作目录独立复查。`timeoutMs` 设置父代理的验收超时。
 
-### 角色
+## 工具
 
-角色是一个 Markdown 文件。它给子代理命名，并选定任务类别。
+| 父工具 | 用途 |
+| --- | --- |
+| `rex_agent` | 异步启动子代理，或用 `resumeSession` 恢复之前的会话。 |
+| `rex_agent_list` | 查看可用角色、正在运行的子代理和托管工作树。 |
+| `rex_agent_stop` | 通过 `id` 或唯一 `name` 选择子代理。`scope: "turn"` 发送 Escape 并保留窗格，`scope: "run"` 取消运行。 |
+| `rex_worktree_remove` | 按 `target`（分支、路径、工作树 ID 或 Rex 会话 ID）移除托管工作树，可选 `preserve`。 |
 
-内置角色是 scout、worker、reviewer 和 planner。它们的类别依次是 recon、coding、review 和 architecture。
+`rex_agent` 接受 `name`、`task`、`agent`、`model`、`thinking`、`mode`、`fork`、`cwd`、`worktree`、`accept` 和 `resumeSession`。新任务需要 `task`。`fork: true` 继承父会话记录，`worktree: { branch, base? }` 创建独立工作树。恢复时会应用 `.policy.json` 中保存的限制，`task` 可作为后续提示。托管工作树应在保留的 Rex 会话内继续。
 
-项目里的同名文件会替换包内角色。项目里没有同名文件时，全局文件会替换包内角色。
+子代理可调用 `rex_agent_done({ summary?, close? })` 报告完成，或调用 `rex_agent_ping({ message })` 请求父代理指导后退出。收到进一步信息后，可用 `rex_agent({ resumeSession, task })` 恢复普通子会话。
 
-scout 阅读代码树。reviewer 阅读 diff。worker 修改代码。planner 保持打开，直到你结束这个 planner。
+## 斜杠命令
 
-### task、interactive 和 specialist
+| 命令 | 用途 |
+| --- | --- |
+| `/rex-agent <role> <task>` 或 `/rex-agent list` | 启动指定角色或显示概览。 |
+| `/rex-agents` | 列出子代理，可聚焦窗格、中断回合、停止运行或复制手动恢复命令。 |
+| `/rex-worktree <branch> [task]` | 在新工作树中派生交互式子代理。 |
+| `/rex-worktree list` 或 `/rex-worktree remove <target> [--preserve]` | 查看或清理托管工作树。 |
+| `/rex-init` | 为角色选择已认证的模型并确认写入配置。 |
+| `/rex-doctor` | 检查 Rex、Pi、配置和角色模型。 |
 
-`task` 是默认值。子代理退出，父会话收到结果。
+在子代理中运行 `/rex-done [summary]` 可报告完成，窗格按配置决定是否关闭。
 
-`interactive` 保持打开。在那个子代理里运行 `/rex-done`。结果回到父会话。
+## `config.json`
 
-`specialist` 跨任务保持打开。
+配置位于 Pi 代理目录（`PI_CODING_AGENT_DIR` 或 `~/.pi/agent`）下的 `rex-agents/config.json`，默认值见 [config.json.example](config.json.example)。
 
-把 `mode` 设为 `task`、`interactive` 或 `specialist`。
+| 部分 | 默认值和选项 |
+| --- | --- |
+| `status` | `enabled: true` 显示父会话的运行状态组件。 |
+| `rex` | `allowOutsideRex: false` 要求在 Rex 中启动 Pi。设置为 `true` 可从 Rex 外连接已有会话。 |
+| `panes` | `mode: "grouped"` 让子代理共享 Agents 窗口，也可用 `"tab"` 或 `"split"`。`direction: "right"` 也可设为 `"down"`。`maxPerTab: 4` 限制每个分组窗口的窗格数。 |
+| `behavior` | `closeOnDone: true` 默认关闭成功完成的普通子代理窗格。 |
+| `spawning` | `maxDepth: 3` 限制新任务的派生深度。 |
+| `models` | 默认为 `{}`。可将角色映射到 `"provider/model-id"` 或 `{ "model": "provider/model-id", "thinking": "high" }`。 |
 
-### worktree
-
-worktree 子代理有自己的 Git 检出，并打开一个新的 Rex 会话。
-
-在一个 Git 检出里创建 worktree。删除脏的 worktree 时，如果这次删除没有保留 WIP 提交，检出会被留下。
-
-## 常用任务
-
-### 查看正在运行的子代理
-
-运行 `/rex-agents`。
-
-列表里包含正在运行的子代理名称。 <!-- behavior: /rex-agents text includes a running child's name -->
-
-### 结束 interactive 子代理
-
-widget 只对 interactive 子代理显示 `Finish with /rex-done. The result returns to the parent.`。 <!-- behavior: shows the finish line only for an interactive child -->
-
-在那个子代理里运行 `/rex-done`。
-
-`/rex-done` 记下的完成记录与 `rex_agent_done` 相同，包含你传入的摘要。 <!-- behavior: writes the same completion sidecar as rex_agent_done -->
-
-accept 检查失败时，`/rex-done` 拒绝结束。 <!-- behavior: refuses completion when the accept check fails -->
-
-interactive 子代理空闲 5 分钟后发送一条提醒。下一条提醒要等它再次活跃。 <!-- behavior: reminds once per idle stretch and waits for the child to be active again -->
-
-### 选择模型
-
-运行 `/rex-init`。
-
-herdr 配置可以导入时，`/rex-init` 会先询问是否导入，然后才逐个类别起草。 <!-- behavior: asks to import a herdr file before drafting categories -->
-
-取消后，配置文件和当前启用的工具都不变。 <!-- behavior: cancel leaves the config file and the active tool list unchanged -->
-
-你批准写入之后，通知会写出 scout 和 worker 的模型。 <!-- behavior: reports scout and worker models after a write -->
-
-加上 `--draft` 会跳过 herdr 导入。 <!-- behavior: skips the herdr import when --draft is set -->
-
-选择 **Let the model draft**。
-
-这个选择会启用 `rex_agent_write_models`，并且不写文件。 <!-- behavior: enables rex_agent_write_models only when the user lets the model draft -->
-
-### 检查这项安装
-
-运行 `/rex-doctor`。
-
-报告会指出损坏的配置字段，并打印账本的最后五行。 <!-- behavior: names the broken field from /rex-doctor and prints the last five ledger lines -->
-
-在 Rex 之外启动会失败，错误的最后一行是 `/rex-doctor`。 <!-- behavior: a failed launch ends with /rex-doctor -->
-
-### 规划一次改动
-
-运行 `/rex-plan`，并写上目标。
-
-scout、这次 plan 启动和 `rex_agent` 会选中同一个 recon 模型。 <!-- behavior: selects one recon model for scout, the plan launch, and rex_agent -->
-
-## 参考
-
-### 配置文件
-
-配置文件是 Pi agent 目录里的 `rex-agents/config.json`。`PI_CODING_AGENT_DIR` 用来选定这个目录。
-
-缺少的文件不会被创建。你的文件不存在，并且包内示例存在时，扩展会读取示例。格式错误的文件会加载默认值，错误信息会写出文件路径。未知键会在启动时产生警告。之后的写入会把未知键留在文件里。
-
-扩展会在下一次启动子代理之前重新读取文件。重新读取后无法解析的文件会保留上一份有效配置。
-
-`/rex-init` 第一次写入的文件只包含 `models`。解析会跳过 `models.default`。类别没有配置模型时，使用父会话的模型。`task:recon` 会选用 recon 列表。
-
-`panes.mode` 为 `grouped` 时，子代理共用一个 Agents 窗口，直到达到 `panes.maxPerTab` 个 block。下一个子代理会再打开一个 Agents 窗口。
-
-### 默认值
-
-<!-- config-reference -->
-- `status.enabled` 是 `true`。
-- `rex.allowOutsideRex` 是 `false`。
-- `rex.oscStatus` 是 `true`。
-- `rex.resumeWorktrees` 是 `true`。
-- `rex.useEventStream` 是 `true`。
-- `panes.mode` 是 `grouped`。
-- `panes.direction` 是 `right`。
-- `panes.maxPerTab` 是 `4`。
-- `behavior.closeOnDone` 是 `true`。
-- `behavior.separateChildSessions` 是 `false`。
-- `models.agents` 是 `{}`。
-- `models.tasks` 是 `{}`。
-- `models.tasksThinking` 是 `{}`。
-- `persistent.maxAgents` 是 `3`。
-- `persistent.maxNotices` 是 `50`。
-- `persistent.noticeMinIntervalMs` 是 `5000`。
-- `spawning.maxDepth` 是 `3`。
-- `supervision.pollIntervalMs` 是 `1500`。
-- `supervision.hangWarningMinutes` 是 `15`。
-- `guidelines.launchRoster` 是 `true`。
-- `outcomeLedger` 是 `true`。
-<!-- config-reference -->
-
-### PI_BIN 和 PATH
-
-启动脚本会导出父进程的 PATH。然后它运行命令。
-
-非 worktree 子代理在你设置了 `PI_BIN` 时运行它。否则运行 `pi`。worktree 子代理运行 `pi --session` 和会话 id。
-
-PATH 上找不到 `pi` 时，`/rex-doctor` 的最后一行是 `export PI_BIN="$(command -v pi)"`。`PI_BIN` 指向不存在的文件时，`/rex-doctor` 的最后一行是 `unset PI_BIN`。
-
-### 恢复规则
-
-运行 `/rex-init --resume-rules`。
-
-把 Lua 粘贴到 `~/.config/rex/init.lua`。
-
-这条命令会打印规则。它不写配置文件，也不启用写入工具。
-
-规则信任 `pi --session` 和一个 UUID，没有 flags。目录是 worktrees 目录。
-
-复制出来的 worktree 恢复命令是 `pi --session` 和会话 UUID。
-
-### 导入 herdr
-
-herdr 文件是 Pi agent 目录里的 `herdr-agents/config.json`。
-
-导入会复制 `models`。值合法时，它还会复制 `panes`、`persistent.maxAgents`、`supervision.hangWarningMinutes` 和 `status.enabled`。herdr 文件不会被修改。
-
-### 外部 CLI
-
-角色可以把 `cli` 设为 `claude`、`codex`、`opencode` 或 `grok`。其他名称会运行该角色的 `command` 模板。省略 `command` 时，模板是 `{cli} --model {model} {task}`。
-
-这个程序在启动脚本导出的 PATH 上运行。
-
-### 正在运行的子代理
-
-`/rex-agents` 面板可以聚焦 block、中断当前回合、停止这次运行，或复制恢复命令。
-
-`/rex-plan` 的提示会依次要求 scout、planner、worker 和 reviewer。
-
-### OSC、token 和结果账本
-
-子代理会去掉 `OSC7577_TOKEN`，除非它是 worktree 子代理，并且 `rex.resumeWorktrees` 为 true。
-
-子代理状态记录的 id 位于 `rex-agents/` 之下。跟踪器不写 Pi 的根记录。
-
-`outcomeLedger` 把每个结果追加为 `outcomes.jsonl` 里的一行 JSON。文件存在时，`/rex-doctor` 打印最后五行。默认是开启的。第一次写入配置时不会保存这个键。
+模型优先级依次为显式 `model`、角色文件头、`models.<role>`、父会话。思考级别依次取显式 `thinking`、配置中的角色偏好、角色文件头、父会话。缺少文件时使用默认值，配置编辑无效时当前会话保留最近一次有效配置。

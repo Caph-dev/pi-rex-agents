@@ -61,6 +61,7 @@ describe("/rex-done", () => {
         },
         registerCommand() {},
       } as never);
+      assert.deepEqual([...tools.keys()], ["rex_agent_done", "rex_agent_ping"]);
       const tool = tools.get("rex_agent_done");
       assert.ok(tool);
       await tool.execute("call", { summary: "from-tool" }, undefined, undefined, {
@@ -105,6 +106,11 @@ describe("/rex-done", () => {
       });
       assert.equal(consumeExitSidecar(commandSession), null);
       assert.equal(notices[0], "Completed and notified parent; shutting down subagent session.");
+      const help = await tools.get("rex_agent_ping")!.execute("ping", { message: " need guidance " }, undefined, undefined, { shutdown() {} });
+      assert.equal(help.isError, undefined);
+      assert.deepEqual(consumeExitSidecar(toolSession), {
+        reason: "ping", exitCode: 0, keepOpen: false, pingMessage: "need guidance",
+      });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

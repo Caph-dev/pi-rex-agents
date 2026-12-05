@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Split launching, monitoring, runtime state, and controls into focused modules. Live reload preserves runs, queued results, and Rex window placement in one runtime.
+- Reduced parent tools to four. `rex_agent({ resumeSession })` restores saved tool policy, and `rex_agent_list` includes managed worktrees. Worktree tools and commands share the same registry handling.
+- Simplified lifecycle labels and removed idle and stall messages from the parent conversation. Failures still retain their panes for diagnosis.
+- Simplified configuration to six sections and model routing to direct role preferences. The two launch modes are `task` and `interactive`.
+- Added live Rex coverage for launch, resume, environment handling, and cleanup.
+
 ## 0.3.0
 
 0.3.0 removes the 0.2 aliases.

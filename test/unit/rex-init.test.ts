@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { getRexAgentsConfigPath, loadRexAgentsConfig, type RexAgentsConfig } from "../../src/core/config.ts";
-import type { RunnerDependencies } from "../../src/core/runner.ts";
+import type { RunnerDependencies } from "../../src/core/runtime.ts";
 import { registerRexCommands } from "../../src/extension/commands.ts";
 
 const MODELS = [{ provider: "acme", id: "plain" }, { provider: "acme", id: "other" }];

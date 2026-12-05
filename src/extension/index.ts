@@ -2,139 +2,45 @@ import { statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ToolNamespace } from "@earendil-works/pi-coding-agent";
-import { Type, type Static } from "typebox";
-import { discoverVisibleAgents } from "../core/catalog.ts";
-import {
-  getRexAgentsConfigPath,
-  loadRexAgentsConfig,
-  resolveAgentConfigDir,
-  THINKING_LEVELS,
-  type LoadedRexConfig,
-  type RexAgentsConfig,
-} from "../core/config.ts";
-import { projectLifecycle } from "../core/lifecycle.ts";
-import {
-  cleanupRuntimeOnShutdown,
-  flushHeldDeliveries,
-  getOrCreateRuntimeState,
-  launchSubagent,
-  resumeSubagent,
-  stopSubagent,
-  type AgentStopResult,
-  type RunnerDependencies,
-} from "../core/runner.ts";
-import { inspectWorktree, readWorktreeRegistry, removeManagedWorktree } from "../core/worktree.ts";
+import { Type } from "typebox";
+import { getRexAgentsConfigPath, loadRexAgentsConfig, resolveAgentConfigDir, THINKING_LEVELS, type RexAgentsConfig } from "../core/config.ts";
+import { listAgentOverview, removeWorktreeAction, stopSubagent } from "../core/control.ts";
+import { launchSubagent } from "../core/launch.ts";
+import { cleanupRuntimeOnShutdown, flushHeldDeliveries, getSharedRuntimeState, type RunnerDependencies, type RuntimeState } from "../core/runtime.ts";
 import { RexSurfaceProvider } from "../rex/surface.ts";
 import { registerRexCommands } from "./commands.ts";
 import { registerRexMessageRenderers, renderRexAgentCall, renderToolTextResult } from "./renderers.ts";
-import { createWidgetController, formatShortDuration } from "./widget.ts";
+import { createWidgetController } from "./widget.ts";
 
-const EXTENSION_DIR = dirname(fileURLToPath(import.meta.url));
-export const DEFAULT_CHILD_ENTRY_PATH = join(EXTENSION_DIR, "child.ts");
+export const DEFAULT_CHILD_ENTRY_PATH = join(dirname(fileURLToPath(import.meta.url)), "child.ts");
 
 export const REX_AGENTS_NAMESPACE: ToolNamespace = {
   name: "rex_agents",
   aliases: ["rex", "subagents"],
   description: "Asynchronous multi-agent orchestration inside Rex terminal multiplexer.",
-  instructions:
-    "Delegate investigation, coding, and review asynchronously with rex_agent. Never poll in a loop; completions arrive automatically as rex_agent_result messages.",
+  instructions: "Delegate with rex_agent. Never poll for completion. Results arrive automatically as rex_agent_result messages.",
 };
 
-const ThinkingSchema = Type.Union(
-  THINKING_LEVELS.map((level) => Type.Literal(level)),
-  {
-    description:
-      "Pi thinking level (off, minimal, low, medium, high, xhigh, max). Omit to inherit role or parent defaults.",
-  },
-);
-
 const RexAgentParams = Type.Object({
-  name: Type.String({ description: "Short display name for widget and Rex block label" }),
-  task: Type.String({ description: "Task prompt for the subagent" }),
-  agent: Type.Optional(
-    Type.String({
-      description:
-        "Named role definition (e.g. scout, worker, reviewer, planner) from .pi/agents, ~/.pi/agent/agents, or bundled roles.",
-    }),
-  ),
-  systemPrompt: Type.Optional(
-    Type.String({ description: "Role/system-prompt text for bare spawns (dropped when fork=true)." }),
-  ),
-  model: Type.Optional(
-    Type.String({ description: "Exact provider/model-id." }),
-  ),
-  thinking: Type.Optional(ThinkingSchema),
-  skills: Type.Optional(Type.String({ description: "Comma-separated skill names" })),
-  tools: Type.Optional(Type.String({ description: "Comma-separated Pi tool allowlist" })),
-  cwd: Type.Optional(
-    Type.String({
-      description: "Working directory (or source Git repository when worktree is provided).",
-    }),
-  ),
-  fork: Type.Optional(
-    Type.Boolean({ description: "Force full-context fork (true) or standalone (false)." }),
-  ),
-  mode: Type.Optional(
-    Type.Union([Type.Literal("task"), Type.Literal("interactive")], {
-      description:
-        'Child lifetime. "task" exits and returns the result (default). "interactive" stays open until /rex-done.',
-    }),
-  ),
-  closeOnDone: Type.Optional(
-    Type.Boolean({ description: "Override behavior.closeOnDone for this launch (false leaves pane open)." }),
-  ),
-  worktree: Type.Optional(
-    Type.Union([
-      Type.Object({
-        branch: Type.String({ description: "New unique Git branch name for isolated worktree" }),
-        base: Type.Optional(Type.String({ description: "Base Git ref or commit SHA (defaults to HEAD)" })),
-      }),
-      Type.Null(),
-    ]),
-  ),
-  accept: Type.Optional(
-    Type.Union([
-      Type.Object({
-        run: Type.String({ description: "Shell command verified by child and independently re-run by parent" }),
-        timeoutMs: Type.Optional(Type.Number({ description: "Timeout in milliseconds (default 120000)" })),
-      }),
-      Type.Null(),
-    ]),
-  ),
-});
-
-const StopParams = Type.Object({
-  id: Type.Optional(Type.String({ description: "Exact subagent run ID" })),
-  name: Type.Optional(Type.String({ description: "Exact unambiguous subagent display name" })),
-  scope: Type.Union([Type.Literal("turn"), Type.Literal("run")], {
-    description:
-      '"turn" interrupts the current turn and leaves the session open. "run" cancels the child.',
-  }),
-});
-
-function formatStopResult(res: AgentStopResult): string {
-  if (res.scope === "turn") {
-    return `Interrupted the turn for "${res.name}" (${res.id}). Session stays open.`;
-  }
-  if (res.status === "stopped") return `Stopped "${res.name}" (${res.id}).`;
-  const detail = res.error ? `: ${res.error}` : ".";
-  return `Stop ${res.status} for "${res.name}" (${res.id})${detail}`;
-}
-
-const ResumeParams = Type.Object({
-  sessionPath: Type.String({ description: "Path to the previous Pi child .jsonl session file" }),
-  name: Type.Optional(Type.String({ description: "Display name for resumed Rex pane (default Resume)" })),
-  message: Type.Optional(Type.String({ description: "Follow-up prompt to send on resume" })),
-  autoExit: Type.Optional(
-    Type.Boolean({ description: "Whether resumed child auto-exits after settling (default true)" }),
-  ),
-});
-
-const WorktreeRemoveParams = Type.Object({
-  target: Type.String({ description: "Exact worktree branch, path, id, or Rex session ID" }),
-  preserve: Type.Optional(
-    Type.Boolean({ description: "Commit dirty changes as a WIP commit before removing the worktree" }),
-  ),
+  name: Type.Optional(Type.String({ description: "Short name for the Rex block and parent widget" })),
+  task: Type.Optional(Type.String({ description: "Required task for a new run, or an optional follow-up prompt on resume" })),
+  agent: Type.Optional(Type.String({ description: "Role for a new run, such as scout, worker, reviewer, or planner" })),
+  model: Type.Optional(Type.String({ description: "Exact provider/model-id for a new run" })),
+  thinking: Type.Optional(Type.Union(THINKING_LEVELS.map((level) => Type.Literal(level)))),
+  mode: Type.Optional(Type.Union([Type.Literal("task"), Type.Literal("interactive")], {
+    description: 'Child lifetime. "task" completes automatically (default). "interactive" waits for /rex-done.',
+  })),
+  fork: Type.Optional(Type.Boolean({ description: "Force a full-context fork (true) or a standalone session (false)" })),
+  cwd: Type.Optional(Type.String({ description: "Working directory, or source repository for a new worktree" })),
+  worktree: Type.Optional(Type.Union([Type.Object({
+    branch: Type.String({ description: "Unique new Git branch" }),
+    base: Type.Optional(Type.String({ description: "Git ref or SHA (default HEAD)" })),
+  }), Type.Null()])),
+  accept: Type.Optional(Type.Union([Type.Object({
+    run: Type.String({ description: "Shell command checked by the child and independently verified by the parent" }),
+    timeoutMs: Type.Optional(Type.Number({ description: "Parent verification timeout in milliseconds (default 120000)" })),
+  }), Type.Null()])),
+  resumeSession: Type.Optional(Type.String({ description: "Previous child .jsonl path with its saved launch policy, excluding managed worktrees" })),
 });
 
 export interface RexAgentsExtensionOptions {
@@ -142,305 +48,138 @@ export interface RexAgentsExtensionOptions {
   surface?: RexSurfaceProvider;
   config?: RexAgentsConfig;
   agentDir?: string;
+  runtime?: RuntimeState;
+}
+
+function toolResult<T>(text: string, details: T, isError = false) {
+  return { content: [{ type: "text" as const, text }], details, ...(isError ? { isError } : {}) };
 }
 
 export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}) {
-  return function rexAgentsExtension(pi: ExtensionAPI): void {
+  return (pi: ExtensionAPI): void => {
     const agentDir = options.agentDir ?? resolveAgentConfigDir();
-    const loaded = options.config
-      ? {
-          path: getRexAgentsConfigPath(agentDir),
-          mtimeMs: null,
-          error: null,
-          config: options.config,
-        }
+    const runtime = options.runtime ?? getSharedRuntimeState();
+    let configFile = options.config
+      ? { path: getRexAgentsConfigPath(agentDir), mtimeMs: null, error: null, config: options.config }
       : loadRexAgentsConfig({ agentDir });
-    const config = loaded.config;
-    let configFile: LoadedRexConfig = { ...loaded, config };
-    const watchFile = options.config === undefined;
-
-    const surface =
-      options.surface ??
-      new RexSurfaceProvider({
-        allowOutsideRex: config.rex.allowOutsideRex,
-      });
-
-    const adopt = (next: RexAgentsConfig): void => {
+    const { config } = configFile;
+    const surface = options.surface ?? new RexSurfaceProvider({ state: runtime, allowOutsideRex: config.rex.allowOutsideRex });
+    const adopt = (next: RexAgentsConfig) => {
       Object.assign(config, next);
       surface.allowOutsideRex = config.rex.allowOutsideRex;
     };
-
-    const applyConfig = (next: RexAgentsConfig): void => {
-      adopt(next);
-      let mtimeMs: number | null = null;
+    const refreshConfig = () => {
+      if (options.config) return;
       try {
-        mtimeMs = statSync(configFile.path).mtimeMs;
-      } catch {
-        mtimeMs = null;
-      }
-      configFile = { path: configFile.path, mtimeMs, error: null, config };
-    };
-
-    const refreshConfig = (): void => {
-      if (!watchFile) return;
-      let mtimeMs: number | null;
-      try {
-        mtimeMs = statSync(configFile.path).mtimeMs;
+        const mtimeMs = statSync(configFile.path, { throwIfNoEntry: false })?.mtimeMs ?? null;
+        if (mtimeMs === configFile.mtimeMs) return;
+        const next = loadRexAgentsConfig({ agentDir });
+        if (!next.error) adopt(next.config);
+        configFile = { ...next, config };
       } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code === "ENOENT") {
-          mtimeMs = null;
-        } else {
-          const message = error instanceof Error ? error.message : String(error);
-          configFile = { ...configFile, error: `Cannot read ${configFile.path}: ${message}` };
-          return;
-        }
+        configFile = { ...configFile, error: `Cannot read ${configFile.path}: ${String(error)}` };
       }
-      if (mtimeMs === configFile.mtimeMs) return;
-      const next = loadRexAgentsConfig({ agentDir });
-      if (next.error) {
-        configFile = { ...configFile, mtimeMs: next.mtimeMs, error: next.error };
-        return;
-      }
-      adopt(next.config);
-      configFile = { ...next, config };
     };
-
-    const runtime = getOrCreateRuntimeState();
-
-    const widget = createWidgetController({ runtime, config });
-    runtime.onWidgetChange = () => widget.updateWidget();
-
     const deps: RunnerDependencies = {
-      runtime,
-      config,
-      surface,
+      runtime, config, surface, agentDir, refreshConfig,
       childEntryPath: options.childEntryPath ?? DEFAULT_CHILD_ENTRY_PATH,
-      agentDir,
-      refreshConfig,
     };
-
+    const widget = createWidgetController({ runtime, config });
     registerRexMessageRenderers(pi);
 
-    // 1. rex_agent
     pi.registerTool({
       name: "rex_agent",
       label: "Rex Agent",
       namespace: REX_AGENTS_NAMESPACE,
-      description:
-        "Launch an asynchronous subagent in a dedicated Rex pane (grouped Agents tab by default) or isolated Git worktree Rex session. Returns immediately; results arrive automatically.",
-      promptSnippet: "Launch an async subagent inside Rex (returns immediately, result steers back when finished).",
-      promptGuidelines: [
-        "Use rex_agent for parallel research, implementation, or review instead of blocking in one turn.",
-        "Do not poll after calling rex_agent; completions arrive automatically as rex_agent_result messages.",
-      ],
+      description: "Start or resume an asynchronous Pi subagent inside Rex. New runs can use an isolated managed Git worktree. Results arrive automatically.",
+      promptSnippet: "Launch or resume an async Rex subagent and receive its result automatically.",
       parameters: RexAgentParams,
-      renderCall: (args, theme) => renderRexAgentCall(args, theme),
-      renderResult: (res, opts, theme) => renderToolTextResult(res, opts, theme),
-      async execute(_toolCallId, params: Static<typeof RexAgentParams>, _signal, _onUpdate, ctx) {
-        const res = await launchSubagent(deps, ctx, pi, params);
+      renderCall: renderRexAgentCall,
+      renderResult: renderToolTextResult,
+      async execute(_id, params, _signal, _onUpdate, ctx) {
+        const run = await launchSubagent(deps, ctx, pi, params);
+        const verb = params.resumeSession?.trim() ? "Resumed" : "Started";
         const lines = [
-          `Started Rex subagent "${res.name}" (id=${res.id})`,
-          `model=${res.model} [${res.thinking}]`,
-          `rexSession=${res.rexSessionId ?? "unknown"} block=${res.blockId ?? "unknown"}`,
-          `sessionFile=${res.sessionFile}`,
+          `${verb} Rex subagent "${run.name}" (id=${run.id})`,
+          run.model ? `model=${run.model} [${run.thinking}]` : "model=from session",
+          `rexSession=${run.rexSessionId} block=${run.blockId}`,
+          `sessionFile=${run.sessionFile}`,
         ];
-        if (res.worktreePath) {
-          lines.push(`worktree=${res.worktreePath} (branch=${res.worktreeBranch})`);
-        }
-        return {
-          content: [{ type: "text", text: lines.join("\n") }],
-          details: res,
-        };
+        if (run.worktreePath) lines.push(`worktree=${run.worktreePath} (branch=${run.worktreeBranch})`);
+        return toolResult(lines.join("\n"), run);
       },
     });
 
-    // 2. rex_agent_list
     pi.registerTool({
       name: "rex_agent_list",
       label: "Rex Agent List",
       namespace: REX_AGENTS_NAMESPACE,
-      description:
-        "List available subagent role definitions, active runs, and Rex supervision state.",
-      promptSnippet: "List available Rex subagent roles and active runs.",
+      description: "List visible roles, active runs, and managed worktrees.",
       parameters: Type.Object({}),
-      renderResult: (res, opts, theme) => renderToolTextResult(res, opts, theme),
-      async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
-        const roles = discoverVisibleAgents({ cwd: ctx.cwd, agentDir });
-        const roleLines =
-          roles.length === 0
-            ? ["(none)"]
-            : roles.map(
-                (r) =>
-                  `- ${r.name} [${r.source}]${r.model ? ` model=${r.model}` : ""}: ${r.description ?? ""}`,
-              );
-
-        const active = [...runtime.runningSubagents.values()];
-        const activeLines =
-          active.length === 0
-            ? ["(none)"]
-            : active.map((r) => {
-                const proj = projectLifecycle(r.lifecycle);
-                return `- ${r.id} "${r.name}" [${proj.label} ${formatShortDuration(proj.elapsedMs)}] ${r.mode} block=${r.blockId}`;
-              });
-
-        const rexAvail = await surface.isAvailable();
-        const text = [
-          `Rex supervision: ${rexAvail ? "available" : `unavailable (${surface.setupHint()})`} | mode=${config.panes.mode}`,
-          "",
-          "Roles:",
-          ...roleLines,
-          "",
-          "Active runs:",
-          ...activeLines,
-        ].join("\n");
-
-        return {
-          content: [{ type: "text", text }],
-          details: { rexAvailable: rexAvail, roles, activeCount: active.length },
-        };
+      renderResult: renderToolTextResult,
+      async execute(_id, _params, _signal, _onUpdate, ctx) {
+        const { text, ...details } = await listAgentOverview({ deps, cwd: ctx.cwd, agentDir });
+        return toolResult(text, details);
       },
     });
 
-    // 3. rex_agent_resume
-    pi.registerTool({
-      name: "rex_agent_resume",
-      label: "Rex Agent Resume",
-      namespace: REX_AGENTS_NAMESPACE,
-      description:
-        "Resume a previous Pi child session by its .jsonl path in a new Rex block, restoring its saved launch tool policy.",
-      parameters: ResumeParams,
-      renderResult: (res, opts, theme) => renderToolTextResult(res, opts, theme),
-      async execute(_id, params: Static<typeof ResumeParams>, _signal, _onUpdate, ctx) {
-        const res = await resumeSubagent(deps, ctx, pi, params);
-        return {
-          content: [
-            {
-              type: "text",
-              text: `Resumed session "${res.name}" (id=${res.id}) in block ${res.blockId} (${res.sessionFile}).`,
-            },
-          ],
-          details: res,
-        };
-      },
-    });
-
-    // 4. rex_agent_stop
     pi.registerTool({
       name: "rex_agent_stop",
       label: "Rex Agent Stop",
       namespace: REX_AGENTS_NAMESPACE,
-      description:
-        'Interrupt the current turn with scope "turn", or cancel the child with scope "run". Scope is required.',
-      parameters: StopParams,
-      renderResult: (res, opts, theme) => renderToolTextResult(res, opts, theme),
-      async execute(_id, params: Static<typeof StopParams>) {
-        const scope = params.scope;
-        if (scope !== "turn" && scope !== "run") {
-          throw new Error('rex_agent_stop requires scope "turn" or "run".');
-        }
-        const res = await stopSubagent(deps, {
-          id: params.id,
-          name: params.name,
-          scope,
-        });
-        return {
-          content: [{ type: "text", text: formatStopResult(res) }],
-          details: res,
-          isError: res.status !== "interrupted" && res.status !== "stopped",
-        };
+      description: 'Interrupt the current turn with scope "turn", or cancel the run with scope "run".',
+      parameters: Type.Object({
+        id: Type.Optional(Type.String({ description: "Exact run ID" })),
+        name: Type.Optional(Type.String({ description: "Unambiguous display name" })),
+        scope: Type.Union([Type.Literal("turn"), Type.Literal("run")]),
+      }),
+      renderResult: renderToolTextResult,
+      async execute(_id, params) {
+        const res = await stopSubagent(deps, params);
+        const who = `"${res.name}" (${res.id})`;
+        if (res.status === "interrupted") return toolResult(`Interrupted the turn for ${who}. Session stays open.`, res);
+        if (res.status === "stopped") return toolResult(`Stopped ${who}.`, res);
+        return toolResult(res.error ?? `Stop ${res.status} for ${who}.`, res, true);
       },
     });
 
-    // 5. rex_worktree_list
-    pi.registerTool({
-      name: "rex_worktree_list",
-      label: "Rex Worktree List",
-      namespace: REX_AGENTS_NAMESPACE,
-      description: "Inspect managed Git worktrees, their associated Rex sessions, and Git status.",
-      parameters: Type.Object({}),
-      renderResult: (res, opts, theme) => renderToolTextResult(res, opts, theme),
-      async execute() {
-        const records = readWorktreeRegistry(agentDir).filter((r) => r.status !== "removed");
-        if (records.length === 0) {
-          return { content: [{ type: "text", text: "No managed Rex worktrees found." }], details: { worktrees: [] } };
-        }
-        const inspected = await Promise.all(records.map((rec) => inspectWorktree(rec)));
-        const lines = inspected.map(
-          (i) =>
-            `- ${i.record.branch} (${i.record.status}, ${i.cleanState}, +${i.commitsAhead ?? "?"} commits) | rex=${i.record.rexSessionId ?? "none"} | ${i.record.path}${i.error ? ` [err: ${i.error}]` : ""}`,
-        );
-        return {
-          content: [{ type: "text", text: lines.join("\n") }],
-          details: { worktrees: inspected },
-        };
-      },
-    });
-
-    // 6. rex_worktree_remove
     pi.registerTool({
       name: "rex_worktree_remove",
       label: "Rex Worktree Remove",
       namespace: REX_AGENTS_NAMESPACE,
-      description:
-        "Safely remove one managed Git worktree (and close its Rex session) after verifying ownership, inactivity, and clean state.",
-      parameters: WorktreeRemoveParams,
-      renderResult: (res, opts, theme) => renderToolTextResult(res, opts, theme),
-      async execute(_id, params: Static<typeof WorktreeRemoveParams>, _signal, _onUpdate, ctx) {
-        const activePaths = new Set(
-          [...runtime.runningSubagents.values()].filter((r) => r.worktree).map((r) => r.worktree!.path),
-        );
-        const outcome = await removeManagedWorktree({
-          target: params.target,
-          parentCwd: ctx.cwd,
-          activeWorktreePaths: activePaths,
-          preserve: params.preserve,
-          killRexSession: (sid) => surface.killSession(sid),
-          agentDir,
-        });
-        if (!outcome.removed) {
-          return {
-            content: [{ type: "text", text: outcome.error ?? "Worktree removal refused." }],
-            details: outcome,
-            isError: true,
-          };
-        }
-        const extra = outcome.wipCommitSha ? ` (WIP commit ${outcome.wipCommitSha})` : "";
-        const warns = outcome.warnings.length > 0 ? `\nWarnings: ${outcome.warnings.join("; ")}` : "";
-        return {
-          content: [{ type: "text", text: `Removed worktree ${outcome.record?.branch}${extra}.${warns}` }],
-          details: outcome,
-        };
+      description: "Safely remove a managed, inactive worktree and close its Rex session.",
+      parameters: Type.Object({
+        target: Type.String({ description: "Exact branch, path, worktree ID, or Rex session ID" }),
+        preserve: Type.Optional(Type.Boolean({ description: "Commit dirty changes as WIP before removal" })),
+      }),
+      renderResult: renderToolTextResult,
+      async execute(_id, params, _signal, _onUpdate, ctx) {
+        const { removed, text, outcome } = await removeWorktreeAction({ deps, ...params, parentCwd: ctx.cwd, agentDir });
+        return toolResult(text, outcome, !removed);
       },
     });
 
     registerRexCommands({
-      pi,
-      deps,
-      agentDir,
-      refreshConfig,
-      configFile: () => configFile,
-      onConfigUpdated: applyConfig,
+      pi, deps, agentDir, refreshConfig, configFile: () => configFile,
+      onConfigUpdated(next) {
+        adopt(next);
+        const mtimeMs = statSync(configFile.path, { throwIfNoEntry: false })?.mtimeMs ?? null;
+        configFile = { ...configFile, mtimeMs, error: null };
+      },
     });
 
     pi.on("session_start", (_event, ctx) => {
       runtime.liveApi = pi;
       runtime.liveCtx = ctx;
+      runtime.onWidgetChange = () => widget.updateWidget();
       flushHeldDeliveries(runtime);
       widget.startRefresh(ctx);
       widget.updateWidget(ctx);
-      const lines: string[] = [];
-      if (configFile.error) lines.push(configFile.error);
-      lines.push(...config.warnings);
-      if (lines.length > 0 && ctx.ui) ctx.ui.notify(lines.join("\n"), "warning");
+      const notices = [configFile.error, ...config.warnings].filter(Boolean);
+      if (notices.length) ctx.ui?.notify(notices.join("\n"), "warning");
     });
-
-    pi.on("session_shutdown", (event) => {
-      widget.stopRefresh();
-      cleanupRuntimeOnShutdown(event.reason, runtime);
-    });
+    pi.on("session_shutdown", (event) => cleanupRuntimeOnShutdown(event.reason, runtime));
   };
 }
 
-const defaultExtension = createRexAgentsExtension();
-export default defaultExtension;
+export default createRexAgentsExtension();

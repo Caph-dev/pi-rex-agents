@@ -1,25 +1,20 @@
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { Theme } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { RexAgentsConfig } from "../core/config.ts";
 import { oneLine } from "../core/host-text.ts";
-import { projectLifecycle } from "../core/lifecycle.ts";
+import { projectLifecycle, type LifecycleProjection } from "../core/lifecycle.ts";
 import { INTERACTIVE_FINISH_LINE } from "../core/mode.ts";
-import type { RunningSubagent, SubagentRuntimeState } from "../core/runner.ts";
+import type { RunningSubagent, RuntimeState } from "../core/runtime.ts";
 
 export const REX_WIDGET_ID = "rex-agents";
-const WIDGET_INTERVAL_SYMBOL = Symbol.for("pi-rex-agents:widget-interval");
 
-export function formatElapsedDuration(ms: number): string {
-  const totalSec = Math.max(0, Math.floor(ms / 1000));
-  const mins = Math.floor(totalSec / 60);
-  const secs = totalSec % 60;
-  if (mins >= 60) {
-    const hrs = Math.floor(mins / 60);
-    const remMins = mins % 60;
-    return `${hrs}h${String(remMins).padStart(2, "0")}m`;
-  }
-  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+function formatElapsedDuration(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  const minutes = Math.floor(seconds / 60);
+  const pad = (num: number) => String(num).padStart(2, "0");
+  return minutes >= 60
+    ? `${Math.floor(minutes / 60)}h${pad(minutes % 60)}m`
+    : `${pad(minutes)}:${pad(seconds % 60)}`;
 }
 
 export function formatShortDuration(ms: number): string {
@@ -31,59 +26,23 @@ export function formatShortDuration(ms: number): string {
   return `${hrs}h`;
 }
 
-export function buildWidgetHeaderLine(
-  width: number,
-  activeCount: number,
-  openCount: number,
-  theme: Theme,
-): string {
-  const borderColor = activeCount === 0 ? "warning" : "accent";
+export function buildWidgetHeaderLine(width: number, activeCount: number, openCount: number, theme: Theme): string {
+  const color = activeCount === 0 ? "warning" : "accent";
   const title = " Rex Agents ";
   const summary = ` ${activeCount} active · ${openCount} open `;
-  const minPlain = `╭─${title}─${summary}─╮`;
-
-  if (width <= 12) {
-    return truncateToWidth(theme.fg(borderColor, `╭${"─".repeat(Math.max(0, width - 2))}╮`), width);
-  }
-  if (visibleWidth(minPlain) > width) {
-    const compact = truncateToWidth(`╭─${title}${summary}╮`, width, "…");
-    return theme.fg(borderColor, compact);
-  }
-
-  const fillCount = Math.max(1, width - visibleWidth(`╭─${title}${summary}─╮`));
-  const left = theme.fg(borderColor, "╭─") + theme.bold(theme.fg(borderColor, title));
-  const mid = theme.fg(borderColor, "─".repeat(fillCount));
-  const right =
-    theme.fg("muted", summary) + theme.fg(borderColor, "─╮");
-  return truncateToWidth(left + mid + right, width);
+  const fill = width - visibleWidth(`╭─${title}${summary}─╮`);
+  if (fill < 1) return truncateToWidth(theme.fg(color, `╭─${title}${summary}╮`), width, "…");
+  return theme.fg(color, `╭─${title}${"─".repeat(fill)}`) + theme.fg("muted", summary) + theme.fg(color, "─╮");
 }
 
-export function buildWidgetFooterLine(
-  width: number,
-  activeCount: number,
-  theme: Theme,
-): string {
-  const borderColor = activeCount === 0 ? "warning" : "accent";
-  if (width <= 2) return truncateToWidth(theme.fg(borderColor, "╰╯"), width);
-  return theme.fg(borderColor, `╰${"─".repeat(width - 2)}╯`);
-}
-
-function formatRowStatus(run: RunningSubagent, now: number): { text: string; color: "accent" | "warning" | "error" | "muted" | "dim" } {
-  const proj = projectLifecycle(run.lifecycle, now);
-  const dur = formatShortDuration(proj.stateDurationMs);
-  const label = proj.detail ? `${proj.label} · ${oneLine(proj.detail)}` : proj.label;
-  const full = `${label} ${dur}`;
-
-  if (proj.label === "interrupted" || proj.label === "waiting for you") {
-    return { text: full, color: "warning" };
+function formatRowStatus(proj: LifecycleProjection) {
+  const duration = formatShortDuration(proj.stateDurationMs);
+  switch (proj.status) {
+    case "waiting": return { text: `${proj.detail ?? "waiting"} ${duration}`, color: proj.isActive ? "dim" : "warning" } as const;
+    case "running": return { text: `running${proj.detail ? ` · ${oneLine(proj.detail)}` : ""} ${duration}`, color: "accent" } as const;
+    case "stopping": return { text: "stopping…", color: "warning" } as const;
+    default: return { text: `${proj.status} ${duration}`, color: proj.isActive ? "accent" : "dim" } as const;
   }
-  if (proj.label === "stalled" || proj.label === "cancel unconfirmed") {
-    return { text: full, color: "error" };
-  }
-  if (proj.isActive) {
-    return { text: full, color: "accent" };
-  }
-  return { text: full, color: "dim" };
 }
 
 export function renderSubagentWidgetLines(
@@ -94,26 +53,23 @@ export function renderSubagentWidgetLines(
 ): string[] {
   if (subagents.length === 0 || width < 10) return [];
 
-  let activeCount = 0;
-  let openCount = 0;
-  for (const run of subagents) {
-    const proj = projectLifecycle(run.lifecycle, now);
-    if (proj.isActive) {
-      activeCount += 1;
-    } else {
-      openCount += 1;
-    }
-  }
+  const rows = subagents.map((run) => ({ run, proj: projectLifecycle(run.lifecycle, now) }));
+  const activeCount = rows.filter(({ proj }) => proj.isActive).length;
+  const openCount = rows.length - activeCount;
 
   const borderColor = activeCount === 0 ? "warning" : "accent";
   const lines: string[] = [buildWidgetHeaderLine(width, activeCount, openCount, theme)];
-  const innerWidth = Math.max(1, width - 4);
+  const innerWidth = width - 4;
+  const wrap = (text: string) => {
+    const inner = truncateToWidth(text, innerWidth, "…");
+    const padding = " ".repeat(Math.max(0, innerWidth - visibleWidth(inner)));
+    return theme.fg(borderColor, "│ ") + inner + padding + theme.fg(borderColor, " │");
+  };
 
-  for (const run of subagents) {
-    const proj = projectLifecycle(run.lifecycle, now);
+  for (const { run, proj } of rows) {
     const clock = formatElapsedDuration(proj.elapsedMs);
-    const tag = run.agent ? ` (${run.agent})` : "";
-    const status = formatRowStatus(run, now);
+    const tag = run.agent ? ` (${oneLine(run.agent)})` : "";
+    const status = formatRowStatus(proj);
 
     const statusPlain = truncateToWidth(status.text, Math.max(8, Math.floor(innerWidth * 0.45)), "…");
     const statusW = visibleWidth(statusPlain);
@@ -127,39 +83,21 @@ export function renderSubagentWidgetLines(
       " ".repeat(gap) +
       theme.fg(status.color, statusPlain);
 
-    const line =
-      theme.fg(borderColor, "│ ") +
-      truncateToWidth(rowInner, innerWidth, "…") +
-      theme.fg(borderColor, " │");
-    lines.push(truncateToWidth(line, width));
+    lines.push(wrap(rowInner));
   }
 
   if (subagents.some((run) => run.mode === "interactive")) {
-    const note = truncateToWidth(INTERACTIVE_FINISH_LINE, innerWidth, "…");
-    const gap = Math.max(0, innerWidth - visibleWidth(note));
-    const noteLine =
-      theme.fg(borderColor, "│ ") + note + " ".repeat(gap) + theme.fg(borderColor, " │");
-    lines.push(truncateToWidth(noteLine, width));
+    lines.push(wrap(INTERACTIVE_FINISH_LINE));
   }
-
-  lines.push(buildWidgetFooterLine(width, activeCount, theme));
+  lines.push(theme.fg(borderColor, `╰${"─".repeat(width - 2)}╯`));
   return lines;
 }
 
 export function createWidgetController(options: {
-  runtime: SubagentRuntimeState;
+  runtime: RuntimeState;
   config: RexAgentsConfig;
 }) {
   const { runtime, config } = options;
-
-  const stopRefresh = () => {
-    const g = globalThis as Record<symbol, ReturnType<typeof setInterval> | null | undefined>;
-    const prev = g[WIDGET_INTERVAL_SYMBOL];
-    if (prev) {
-      clearInterval(prev);
-      g[WIDGET_INTERVAL_SYMBOL] = null;
-    }
-  };
 
   const updateWidget = (ctx: ExtensionContext | undefined = runtime.liveCtx) => {
     if (!ctx?.ui) return;
@@ -177,17 +115,14 @@ export function createWidgetController(options: {
   };
 
   const startRefresh = (ctx: ExtensionContext) => {
-    stopRefresh();
+    if (runtime.widgetInterval) clearInterval(runtime.widgetInterval);
+    runtime.widgetInterval = null;
     if (!config.status.enabled) return;
-    const g = globalThis as Record<symbol, ReturnType<typeof setInterval> | null | undefined>;
-    const timer = setInterval(() => {
-      if (runtime.runningSubagents.size > 0) {
-        updateWidget(runtime.liveCtx ?? ctx);
-      }
+    runtime.widgetInterval = setInterval(() => {
+      if (runtime.runningSubagents.size > 0) updateWidget(runtime.liveCtx ?? ctx);
     }, 1000);
-    timer.unref?.();
-    g[WIDGET_INTERVAL_SYMBOL] = timer;
+    runtime.widgetInterval.unref?.();
   };
 
-  return { updateWidget, startRefresh, stopRefresh };
+  return { updateWidget, startRefresh };
 }

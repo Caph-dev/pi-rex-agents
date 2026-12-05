@@ -6,15 +6,8 @@ import { afterEach, describe, it } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { defaultRexAgentsConfig } from "../../src/core/config.ts";
 import { createRexAgentsExtension } from "../../src/extension/index.ts";
-import {
-  INITIAL_IDLE_REMINDER,
-  INTERACTIVE_FINISH_LINE,
-  INTERACTIVE_IDLE_REMINDER_MS,
-  interactiveIdleReminder,
-  modeBehavior,
-  resolveAgentMode,
-  stepIdleReminder,
-} from "../../src/core/mode.ts";
+import { modeBehavior, resolveAgentMode } from "../../src/core/mode.ts";
+import { createRuntimeState } from "../../src/core/runtime.ts";
 import type { RexSurfaceProvider } from "../../src/rex/surface.ts";
 
 describe("agent mode", () => {
@@ -59,6 +52,7 @@ describe("agent mode", () => {
     createRexAgentsExtension({
       agentDir: tempDir,
       config,
+      runtime: createRuntimeState(),
       surface: {
         async launchSurface(options: { scriptPreamble: string }) {
           preambles.push(options.scriptPreamble);
@@ -105,35 +99,6 @@ describe("agent mode", () => {
       /Invalid mode "forever"/,
     );
     assert.equal(preambles.length, 3);
-  });
-
-  it("reminds once per idle stretch and waits for the child to be active again", () => {
-    assert.equal(INTERACTIVE_IDLE_REMINDER_MS, 300_000);
-    assert.equal(INTERACTIVE_FINISH_LINE, "Finish with /rex-done. The result returns to the parent.");
-    assert.equal(
-      interactiveIdleReminder("scout", "ab12"),
-      'Interactive subagent "scout" (ab12) has been idle for 5 minutes. Finish with /rex-done. The result returns to the parent.',
-    );
-
-    let step = stepIdleReminder(INITIAL_IDLE_REMINDER, false, 0);
-    assert.equal(step.remind, false);
-    assert.equal(step.state.phase, "idle");
-    step = stepIdleReminder(step.state, false, INTERACTIVE_IDLE_REMINDER_MS - 1);
-    assert.equal(step.remind, false);
-    step = stepIdleReminder(step.state, true, 1_000);
-    assert.equal(step.state.phase, "watching");
-    assert.equal(step.remind, false);
-    step = stepIdleReminder(step.state, false, 1_000);
-    assert.equal(step.remind, false);
-    step = stepIdleReminder(step.state, false, 1_000 + INTERACTIVE_IDLE_REMINDER_MS);
-    assert.equal(step.remind, true);
-    assert.equal(step.state.phase, "latched");
-    step = stepIdleReminder(step.state, false, 1_000 + INTERACTIVE_IDLE_REMINDER_MS + 60_000);
-    assert.equal(step.remind, false);
-    step = stepIdleReminder(step.state, true, 2_000_000);
-    step = stepIdleReminder(step.state, false, 2_000_000);
-    step = stepIdleReminder(step.state, false, 2_000_000 + INTERACTIVE_IDLE_REMINDER_MS);
-    assert.equal(step.remind, true);
   });
 });
 
