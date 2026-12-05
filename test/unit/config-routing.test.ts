@@ -1,249 +1,94 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { loadAgentDefinition } from "../../src/core/catalog.ts";
 import {
-  TASK_CATEGORIES,
-  getOutcomeLedgerPath,
-  getRexAgentsConfigPath,
-  loadRexAgentsConfig,
-  readHerdrImportableConfig,
-  writeTaskModelsConfig,
-  type ModelConfig,
-  type TaskCategory,
+  defaultRexAgentsConfig, getRexAgentsConfigPath, loadRexAgentsConfig, writeRoleModelsConfig, type ThinkingLevel,
 } from "../../src/core/config.ts";
-import { appendOutcomeLedger, resolveRuntimePlans } from "../../src/core/routing.ts";
+import { resolveModelPlan } from "../../src/core/routing.ts";
 
-describe("Config loading, herdr import & task model routing", () => {
+describe("Role model config", () => {
   let agentDir: string;
+  beforeEach(() => { agentDir = mkdtempSync(join(tmpdir(), "rex-config-")); });
+  afterEach(() => { rmSync(agentDir, { recursive: true, force: true }); });
 
-  beforeEach(() => {
-    agentDir = mkdtempSync(join(tmpdir(), "rex-config-test-"));
+  it("loads matching defaults and leaves a missing config directory absent", () => {
+    const { warnings, ...defaults } = defaultRexAgentsConfig();
+    const example = JSON.parse(readFileSync(new URL("../../config.json.example", import.meta.url), "utf8"));
+    assert.deepEqual(example, defaults);
+    assert.deepEqual(warnings, []);
+    const path = getRexAgentsConfigPath(agentDir);
+    assert.deepEqual(loadRexAgentsConfig({ agentDir }), { path, mtimeMs: null, error: null, config: defaultRexAgentsConfig() });
+    assert.equal(existsSync(dirname(path)), false);
   });
 
-  afterEach(() => {
-    rmSync(agentDir, { recursive: true, force: true });
+  it("writes only models on first save and preserves unrelated raw keys on update", () => {
+    const models = { scout: "test/fast", worker: { model: "test/code", thinking: "high" }, planner: { thinking: "max" } } as const;
+    const { path, config } = writeRoleModelsConfig({ agentDir, models });
+    assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { models });
+    assert.deepEqual(config.models, models);
+    const other = { custom: { flag: true }, panes: { mode: "tab", futureFlag: false } };
+    writeFileSync(path, JSON.stringify({ ...other, models }));
+    const updated = writeRoleModelsConfig({ agentDir, models: { worker: "test/other" } });
+    assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { ...other, models: { worker: "test/other" } });
+    assert.deepEqual(updated.config.warnings, [
+      `Unknown config key "custom" in ${path}`,
+      `Unknown config key "panes.futureFlag" in ${path}`,
+    ]);
+    assert.deepEqual(loadRexAgentsConfig({ agentDir }).config, updated.config);
+    assert.deepEqual(readdirSync(dirname(path)), ["config.json"]);
   });
 
-  it("loads defaults when config.json does not exist without creating files", () => {
-    const cfg = loadRexAgentsConfig({ agentDir }).config;
-    assert.equal(cfg.panes.mode, "grouped");
-    assert.equal(cfg.panes.maxPerTab, 4);
-    assert.equal(cfg.behavior.closeOnDone, true);
-    assert.equal(existsSync(getRexAgentsConfigPath(agentDir)), false);
+  it("leaves existing bytes alone on malformed input or invalid preferences", () => {
+    const { path } = writeRoleModelsConfig({ agentDir, models: { scout: "test/fast" } });
+    const before = readFileSync(path, "utf8");
+    assert.throws(() => writeRoleModelsConfig({ agentDir, models: { worker: { thinking: "extreme" as ThinkingLevel } } }), /models\.worker\.thinking/);
+    assert.equal(readFileSync(path, "utf8"), before);
+    writeFileSync(path, "{ bad JSON");
+    assert.throws(() => writeRoleModelsConfig({ agentDir, models: {} }), /Malformed JSON/);
+    assert.equal(readFileSync(path, "utf8"), "{ bad JSON");
+    assert.deepEqual(readdirSync(dirname(path)), ["config.json"]);
   });
+});
 
-  it("preserves unknown keys on atomic write", () => {
-    const cfgPath = getRexAgentsConfigPath(agentDir);
-    mkdirSync(join(agentDir, "rex-agents"), { recursive: true });
-    writeFileSync(
-      cfgPath,
-      JSON.stringify({ status: { enabled: true }, customUserFlag: "keep-me" }),
-    );
-    const saved = writeTaskModelsConfig({
-      agentDir,
-      tasks: { coding: ["provider/coder"] },
-      tasksThinking: { coding: "high" },
+describe("resolveModelPlan", () => {
+  const base = {
+    agentName: "worker",
+    configModels: { worker: { model: "config/worker", thinking: "high" } },
+    parentModel: "parent/base",
+    parentThinking: "medium",
+  } as const;
+
+  it("resolves one model from explicit, frontmatter, configured role, or parent in order", () => {
+    assert.deepEqual(resolveModelPlan({ ...base, explicitModel: " explicit/model/version ", agentModel: "role/pinned" }), {
+      model: "explicit/model/version", provider: "explicit", modelId: "model/version", thinking: "high", source: "explicit",
     });
-    assert.equal(saved.config.models.tasks.coding?.[0], "provider/coder");
-    assert.equal(saved.config.warnings.length, 1);
-
-    const disk = JSON.parse(readFileSync(cfgPath, "utf8"));
-    assert.equal(disk.customUserFlag, "keep-me");
-    assert.equal(disk.status, undefined);
+    const frontmatter = resolveModelPlan({ ...base, explicitModel: " ", agentModel: " role/pinned " });
+    assert.equal(frontmatter.model, "role/pinned");
+    assert.equal(frontmatter.source, "agent-frontmatter");
+    const configured = resolveModelPlan({ ...base, agentModel: " " });
+    assert.equal(configured.model, "config/worker");
+    assert.equal(configured.source, "config-role");
+    assert.equal(resolveModelPlan({ ...base, configModels: { worker: "config/short" } }).model, "config/short");
+    const parent = resolveModelPlan({ ...base, agentName: "scout" });
+    assert.equal(parent.model, "parent/base");
+    assert.equal(parent.source, "parent");
+    assert.throws(() => resolveModelPlan({ ...base, agentName: undefined, parentModel: undefined }), /Unable to determine a model/);
   });
 
-  it("reads portable settings from existing herdr-agents/config.json", () => {
-    const herdrDir = join(agentDir, "herdr-agents");
-    mkdirSync(herdrDir, { recursive: true });
-    writeFileSync(
-      join(herdrDir, "config.json"),
-      JSON.stringify({
-        status: { enabled: true },
-        models: {
-          tasks: { recon: ["p/fast"], coding: ["p/mid", "p/alt"] },
-          tasksThinking: { recon: "low", coding: "high" },
-        },
-        panes: { mode: "grouped", direction: "right", maxPerTab: 4 },
-      }),
-    );
-
-    const imported = readHerdrImportableConfig(agentDir);
-    assert.ok(imported);
-    assert.deepEqual(imported.models.tasks?.coding, ["p/mid", "p/alt"]);
-    assert.equal(imported.models.tasksThinking?.recon, "low");
-    assert.equal(imported.panes?.maxPerTab, 4);
-  });
-
-  it("selects one category model and clamps thinking for non-reasoning models", () => {
-    const cfg = loadRexAgentsConfig({ agentDir }).config;
-    cfg.models.tasks.review = ["provA/non-reasoning", "provB/claude-opus"];
-    cfg.models.tasksThinking.review = "high";
-    const options = { explicitModel: "TASK:review", modelConfig: cfg.models, parentThinking: "medium" } as const;
-    const authenticatedModels = [
-      { provider: "provA", id: "non-reasoning", fullId: "provA/non-reasoning", reasoning: false },
-      { provider: "provB", id: "claude-opus", fullId: "provB/claude-opus", reasoning: true },
-    ];
-    const plans = resolveRuntimePlans({ ...options, authenticatedModels });
-    assert.equal(plans.length, 1);
-    assert.equal(plans[0].model, "provA/non-reasoning");
-    assert.equal(plans[0].thinking, "off");
-
-    const [available] = resolveRuntimePlans({ ...options, authenticatedModels: authenticatedModels.slice(1) });
-    assert.equal(available.model, "provB/claude-opus");
-    assert.equal(available.thinking, "high");
-    assert.throws(
-      () => resolveRuntimePlans({ ...options, explicitModel: "a/b, c/d" }),
-      /Expected a single model or task category/,
-    );
-  });
-
-  it("routes the bundled scout to its recon model", () => {
-    const scout = loadAgentDefinition("scout", { cwd: agentDir, agentDir });
-    assert.ok(scout);
-    assert.equal(scout.task, "recon");
-    assert.equal(scout.model, undefined);
-
-    const [plan] = resolveRuntimePlans({
-      agentName: scout.name,
-      agentModel: scout.model,
-      agentThinking: scout.thinking,
-      agentTask: scout.task,
-      modelConfig: {
-        agents: {},
-        tasks: { recon: ["prov/recon-model"] },
-        tasksThinking: { recon: "minimal" },
-      },
-      parentModel: "parent/other",
-      parentThinking: "high",
-    });
-    assert.equal(plan.model, "prov/recon-model");
-    assert.equal(plan.thinking, "minimal");
-  });
-
-  it("does not treat task:recon as a literal model id", () => {
-    const modelConfig: ModelConfig = {
-      agents: { scout: "task:recon" },
-      tasks: { recon: ["prov/recon-model"] },
-      tasksThinking: { recon: "low" },
-    };
-    const fromFrontmatter = resolveRuntimePlans({
-      agentName: "scout",
-      agentModel: "task:recon",
-      modelConfig,
-      parentModel: "parent/other",
-      parentThinking: "high",
-    });
-    assert.equal(fromFrontmatter[0]?.model, "prov/recon-model");
-    assert.equal(fromFrontmatter[0]?.thinking, "low");
-    assert.notEqual(fromFrontmatter[0]?.model, "task:recon");
-
-    const fromAgents = resolveRuntimePlans({
-      agentName: "scout",
-      modelConfig,
-      parentModel: "parent/other",
-      parentThinking: "high",
-    });
-    assert.equal(fromAgents[0]?.model, "prov/recon-model");
-    assert.notEqual(fromAgents[0]?.model, "task:recon");
-  });
-
-  it("uses the parent model when a category has no configured models", () => {
-    const modelConfig: ModelConfig = {
-      agents: {},
-      tasks: {},
-      tasksThinking: { qa: "low", docs: "minimal" },
-    };
-    for (const category of ["qa", "docs"] as const satisfies readonly TaskCategory[]) {
-      const plans = resolveRuntimePlans({
-        explicitModel: `task:${category}`,
-        modelConfig,
-        parentModel: "parent/other",
-        parentThinking: "high",
-      });
-      assert.equal(plans[0]?.model, "parent/other");
-      assert.equal(plans[0]?.taskCategory, category);
-    }
-    assert.equal(
-      resolveRuntimePlans({
-        explicitModel: "task:qa",
-        modelConfig,
-        parentModel: "parent/other",
-        parentThinking: "high",
-      })[0]?.thinking,
-      "low",
-    );
-    assert.equal(
-      resolveRuntimePlans({
-        explicitModel: "task:docs",
-        modelConfig,
-        parentModel: "parent/other",
-        parentThinking: "high",
-      })[0]?.thinking,
-      "minimal",
-    );
-    for (const category of TASK_CATEGORIES) {
-      const plans = resolveRuntimePlans({
-        agentTask: category,
-        modelConfig: { agents: {}, tasks: {}, tasksThinking: {} },
-        parentModel: "parent/other",
-        parentThinking: "medium",
-      });
-      assert.equal(plans[0]?.model, "parent/other");
-    }
-  });
-
-  it("stops at a literal model before the role task category", () => {
-    const plans = resolveRuntimePlans({
-      agentModel: "literal/id",
-      agentThinking: "low",
-      agentTask: "recon",
-      modelConfig: {
-        agents: {},
-        tasks: { recon: ["prov/recon-model"] },
-        tasksThinking: { recon: "minimal" },
-      },
-      parentModel: "parent/other",
-      parentThinking: "high",
-    });
-    assert.equal(plans[0]?.model, "literal/id");
-    assert.equal(plans[0]?.thinking, "low");
-    assert.equal(plans[0]?.taskCategory, undefined);
-  });
-
-  it("does not use models.default for resolution", () => {
-    const plans = resolveRuntimePlans({
-      modelConfig: {
-        default: "default/hidden",
-        agents: {},
-        tasks: {},
-        tasksThinking: {},
-      },
-      parentModel: "parent/other",
-      parentThinking: "medium",
-    });
-    assert.equal(plans[0]?.model, "parent/other");
-    assert.equal(plans[0]?.source, "parent");
-  });
-
-  it("writes outcome ledger entries as single-line JSONL", () => {
-    appendOutcomeLedger(
-      {
-        ts: "2026-12-01T00:00:00.000Z",
-        runId: "r1",
-        name: "scout",
-        model: "p/m",
-        thinking: "low",
-        source: "explicit",
-        outcome: "completed",
-        durationMs: 1200,
-      },
-      { enabled: true, agentDir },
-    );
-    const lines = readFileSync(getOutcomeLedgerPath(agentDir), "utf8").trim().split("\n");
-    assert.equal(lines.length, 1);
-    assert.equal(JSON.parse(lines[0]).runId, "r1");
+  it("resolves thinking independently and clamps only inherited thinking on non-reasoning models", () => {
+    assert.equal(resolveModelPlan({ ...base, explicitThinking: "low", agentThinking: "minimal" }).thinking, "low");
+    assert.equal(resolveModelPlan({ ...base, agentThinking: "minimal" }).thinking, "high");
+    assert.equal(resolveModelPlan({ ...base, configModels: {}, agentThinking: "minimal" }).thinking, "minimal");
+    assert.equal(resolveModelPlan({ ...base, configModels: {}, agentThinking: "invalid" }).thinking, "medium");
+    const options = {
+      ...base,
+      configModels: { worker: { thinking: "max" } },
+      authenticatedModels: [{ provider: "parent", id: "base", fullId: "parent/base", reasoning: false }],
+    } as const;
+    assert.equal(resolveModelPlan({ ...options, authenticatedModels: [] }).thinking, "max");
+    assert.equal(resolveModelPlan(options).thinking, "off");
+    assert.equal(resolveModelPlan({ ...options, explicitThinking: "xhigh" }).thinking, "xhigh");
   });
 });

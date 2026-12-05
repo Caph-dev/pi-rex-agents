@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { getOutcomeLedgerPath, getRexAgentsConfigPath, loadRexAgentsConfig, writeTaskModelsConfig } from "../../src/core/config.ts";
+import { defaultRexAgentsConfig, getRexAgentsConfigPath, loadRexAgentsConfig } from "../../src/core/config.ts";
 import { createRexAgentsExtension } from "../../src/extension/index.ts";
 
 type Hook = { event: string; handler: (...args: unknown[]) => void };
@@ -36,9 +36,7 @@ describe("Config stays usable when the file is wrong", { concurrency: false }, (
     writeFileSync(configPath, "{ bad json");
 
     const loaded = loadRexAgentsConfig({ agentDir });
-    assert.equal(loaded.config.panes.mode, "grouped");
-    assert.equal(loaded.config.outcomeLedger, true);
-    assert.deepEqual(loaded.config.models.tasks, {});
+    assert.deepEqual(loaded.config, defaultRexAgentsConfig());
     assert.equal(loaded.error?.includes(configPath), true);
     assert.match(loaded.error ?? "", /Malformed JSON/);
 
@@ -50,22 +48,26 @@ describe("Config stays usable when the file is wrong", { concurrency: false }, (
     fireShutdown(hooks);
   });
 
-  it("warns that panes.mdoe likely means mode", () => {
+  it("warns about unknown keys while applying valid fields", () => {
     const configPath = getRexAgentsConfigPath(agentDir);
     mkdirSync(join(agentDir, "rex-agents"), { recursive: true });
-    writeFileSync(configPath, JSON.stringify({ panes: { mdoe: "tab" } }));
+    writeFileSync(configPath, JSON.stringify({
+      panes: { mdoe: "tab", direction: "down" },
+      models: { scout: { model: " test/scout ", futureFlag: true } },
+    }));
 
     const loaded = loadRexAgentsConfig({ agentDir });
     assert.equal(loaded.error, null);
-    assert.equal(loaded.config.panes.mode, "grouped");
-    assert.match(loaded.config.warnings.join("\n"), /panes\.mdoe/);
-    assert.match(loaded.config.warnings.join("\n"), /did you mean "mode"/);
+    assert.deepEqual(loaded.config.panes, { mode: "grouped", direction: "down", maxPerTab: 4 });
+    assert.deepEqual(loaded.config.models, { scout: { model: "test/scout" } });
+    assert.deepEqual(loaded.config.warnings, [
+      `Unknown config key "panes.mdoe" in ${configPath}`,
+      `Unknown config key "models.scout.futureFlag" in ${configPath}`,
+    ]);
 
     const { hooks, notices } = install(agentDir);
     fireSessionStart(hooks, notices);
-    const shown = notices.join("\n");
-    assert.match(shown, /panes\.mdoe/);
-    assert.match(shown, /did you mean "mode"/);
+    assert.match(notices.join("\n"), /Unknown config key "panes.mdoe"/);
     fireShutdown(hooks);
   });
 
@@ -122,62 +124,62 @@ describe("Config stays usable when the file is wrong", { concurrency: false }, (
     fireShutdown(hooks);
   });
 
-  it("writes a first config file whose only key is models", () => {
-    const examplePath = join(agentDir, "copied-example.json");
-    writeFileSync(
-      examplePath,
-      JSON.stringify({
-        fromExample: true,
-        outcomeLedger: false,
-        status: { enabled: false },
-        models: { agents: { scout: "example/model" }, tasks: {}, tasksThinking: {} },
-      }),
-    );
-
-    const saved = writeTaskModelsConfig({
-      agentDir,
-      examplePath,
-      tasks: { coding: ["provider/coder"] },
-      tasksThinking: { coding: "high" },
-    });
-    const disk = JSON.parse(readFileSync(saved.path, "utf8")) as Record<string, unknown>;
-    assert.deepEqual(Object.keys(disk), ["models"]);
-    assert.equal(Object.hasOwn(disk, "outcomeLedger"), false);
-    assert.equal(disk.fromExample, undefined);
-    assert.equal(saved.config.outcomeLedger, true);
-    assert.deepEqual(saved.config.models.tasks.coding, ["provider/coder"]);
+  it("defaults and identifies the failing field for invalid sections and values", () => {
+    const path = getRexAgentsConfigPath(agentDir);
+    mkdirSync(join(agentDir, "rex-agents"), { recursive: true });
+    const invalid = [
+      [null, "root"],
+      [{ rex: null }, "rex"],
+      [{ status: { enabled: "false" } }, "status.enabled"],
+      [{ panes: { maxPerTab: 0 } }, "panes.maxPerTab"],
+      [{ spawning: { maxDepth: 1.5 } }, "spawning.maxDepth"],
+      [{ models: { worker: [] } }, "models.worker"],
+      [{ models: { worker: { model: 4 } } }, "models.worker.model"],
+      [{ models: { worker: { thinking: "extreme" } } }, "models.worker.thinking"],
+    ] as const;
+    for (const [raw, field] of invalid) {
+      writeFileSync(path, JSON.stringify(raw));
+      const loaded = loadRexAgentsConfig({ agentDir });
+      assert.deepEqual(loaded.config, defaultRexAgentsConfig());
+      assert.ok(loaded.error?.includes(`${path}: ${field} must be`), loaded.error ?? undefined);
+    }
   });
 
-  it("names the broken field from /rex-doctor and prints the last five ledger lines", async () => {
+  it("checks Rex connectivity and reports the config error or unauthenticated role models", async () => {
     const configPath = getRexAgentsConfigPath(agentDir);
     mkdirSync(join(agentDir, "rex-agents"), { recursive: true });
     writeFileSync(configPath, JSON.stringify({ panes: { mode: "tabs" } }));
-    const ledger = ["ledger-line-1", "ledger-line-2", "ledger-line-3", "ledger-line-4", "ledger-line-5", "ledger-line-6"];
-    writeFileSync(getOutcomeLedgerPath(agentDir), `${ledger.join("\n")}\n`);
-
-    const { commands, hooks } = install(agentDir);
-    assert.equal(commands.has("rex-doctor"), true);
-    assert.equal(commands.has("rex-init"), true);
+    let connected = false;
+    let checks = 0;
+    const { commands } = install(agentDir, {
+      async isAvailable() { checks++; return connected; },
+      setupHint: () => "Start Pi inside Rex.",
+    });
     const doctor = commands.get("rex-doctor");
     assert.ok(doctor);
-    const notices: string[] = [];
-    await doctor.handler("", {
-      cwd: agentDir,
-      hasUI: true,
-      ui: {
-        notify(text: string) {
-          notices.push(text);
-        },
-      },
-    });
-    const text = notices.join("\n");
-    assert.match(text, /REX_BLOCK is (set|unset)\./);
-    assert.match(text, /panes\.mode/);
-    assert.doesNotMatch(text, /resume rule/i);
-    assert.match(text, /ledger-line-6/);
-    assert.match(text, /ledger-line-2/);
-    assert.equal(text.includes("ledger-line-1"), false);
-    fireShutdown(hooks);
+    const notices: { text: string; level: string }[] = [];
+    const ctx = {
+      modelRegistry: { getAvailable: () => [{ provider: "test", id: "known" }] },
+      ui: { notify(text: string, level: string) { notices.push({ text, level }); } },
+    };
+    await doctor.handler("", ctx);
+    assert.match(notices[0].text, /Start Pi inside Rex/);
+    assert.match(notices[0].text, /panes\.mode/);
+    assert.equal(notices[0].level, "warning");
+    assert.equal(checks, 1);
+
+    connected = true;
+    writeFileSync(configPath, JSON.stringify({ models: {
+      scout: "test/known", worker: { model: "test/missing" }, planner: { thinking: "high" },
+    } }));
+    touch(configPath, 10);
+    await doctor.handler("", ctx);
+    assert.match(notices[1].text, /Rex connected/);
+    assert.match(notices[1].text, /Config parsed/);
+    assert.match(notices[1].text, /worker model test\/missing is not in the authenticated catalog/);
+    assert.doesNotMatch(notices[1].text, /scout|planner/);
+    assert.equal(notices[1].level, "warning");
+    assert.equal(checks, 2);
   });
 });
 

@@ -79,11 +79,9 @@ export function readLaunchPolicy(sessionFile: string): PiToolPolicy {
 
 export function allocateChildSessionFile(options: {
   parentSessionDir?: string;
-  separateChildSessions: boolean;
   id: string;
 }): string {
-  const baseDir = options.parentSessionDir || join(tmpdir(), "pi-rex-agents-sessions");
-  const targetDir = options.separateChildSessions ? join(baseDir, "rex-agents") : baseDir;
+  const targetDir = options.parentSessionDir || join(tmpdir(), "pi-rex-agents-sessions");
   mkdirSync(targetDir, { recursive: true, mode: 0o700 });
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   return join(targetDir, `${stamp}_${options.id}_${randomUUID().slice(0, 8)}.jsonl`);

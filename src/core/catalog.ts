@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { TASK_CATEGORIES, isTaskCategory, resolveAgentConfigDir, type TaskCategory } from "./config.ts";
+import { resolveAgentConfigDir } from "./config.ts";
 import { isAgentMode, type AgentMode } from "./mode.ts";
 
 export type SubagentSessionMode = "standalone" | "lineage-only" | "fork";
@@ -11,7 +11,6 @@ export interface AgentDefinition {
   name: string;
   description?: string;
   model?: string;
-  task?: TaskCategory;
   thinking?: string;
   tools?: string;
   skills?: string;
@@ -34,7 +33,6 @@ export const PARENT_ORCHESTRATION_TOOLS: readonly string[] = [
   "rex_agent_stop",
   "rex_worktree_list",
   "rex_worktree_remove",
-  "rex_agent_write_models",
 ];
 
 const CORE_DIR = dirname(fileURLToPath(import.meta.url));
@@ -95,17 +93,6 @@ export function parseAgentMarkdown(
   const name = frontmatter.name?.trim() || stem;
   if (!name) return null;
 
-  const rawTask = frontmatter.task?.trim();
-  let task: TaskCategory | undefined;
-  if (rawTask) {
-    if (!isTaskCategory(rawTask)) {
-      throw new InvalidAgentFileError(
-        `Unknown task category "${rawTask}" in ${filePath}. Expected one of: ${TASK_CATEGORIES.join(", ")}.`,
-      );
-    }
-    task = rawTask;
-  }
-
   const sessionModeRaw = frontmatter["session-mode"];
   const sessionMode: SubagentSessionMode | undefined =
     sessionModeRaw === "standalone" || sessionModeRaw === "lineage-only" || sessionModeRaw === "fork"
@@ -131,7 +118,6 @@ export function parseAgentMarkdown(
     name,
     ...(frontmatter.description ? { description: frontmatter.description } : {}),
     ...(frontmatter.model ? { model: frontmatter.model } : {}),
-    ...(task ? { task } : {}),
     ...(frontmatter.thinking ? { thinking: frontmatter.thinking } : {}),
     ...(frontmatter.tools ? { tools: frontmatter.tools } : {}),
     ...(frontmatter.skills ? { skills: frontmatter.skills } : {}),

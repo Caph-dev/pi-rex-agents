@@ -107,7 +107,6 @@ export function buildPiCommand(options: PiCommandOptions): {
   const acceptCommand = options.kind === "launch" ? options.acceptCommand : undefined;
   const scriptPreamble = [
     ...(agentDir ? [`export PI_CODING_AGENT_DIR=${shellQuote(agentDir)}`] : []),
-    "export PI_PROGRAM_STATUS=1",
     `export PI_DENY_TOOLS=${shellQuote(piToolPolicy.denyTools.join(","))}`,
     `export PI_REX_AGENT_ID=${shellQuote(id)}`,
     `export PI_REX_AGENT_NAME=${shellQuote(name)}`,
@@ -123,7 +122,6 @@ export function buildPiCommand(options: PiCommandOptions): {
     `cd ${shellQuote(cwd)} && ${args.map(shellQuote).join(" ")}`,
     "__rex_exit=$?",
     `printf '%s\\n' "$__rex_exit" > ${shellQuote(sentinelFile)}`,
-    'echo "__REX_AGENT_DONE_${__rex_exit}__"',
     'exit "$__rex_exit"',
   ].join("\n");
   return { command, sentinelFile, activityFile, scriptPreamble, piToolPolicy };

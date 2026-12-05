@@ -1,9 +1,8 @@
-import type { BlockInspection } from "../rex/inspect.ts";
+import type { BlockInspection } from "../rex/client.ts";
 
 export type SubagentProjectedLabel =
   | "starting"
   | "active"
-  | "blocked"
   | "waiting for you"
   | "waiting on child"
   | "interrupted"
@@ -28,8 +27,6 @@ export interface SubagentLifecycle {
   startedAt: number;
   stateSince: number;
   frozenElapsedMs?: number;
-  lastHealthyAt: number;
-  lastActivityAt?: number;
   unhealthySince?: number;
   interruptRequestedAt?: number;
   cancelRequestedAt?: number;
@@ -40,7 +37,6 @@ export interface SubagentLifecycle {
   lastPane?: BlockInspection;
   lastActivity?: ActivitySnapshot;
   stalledNotified: boolean;
-  hangAdvisorySent: boolean;
 }
 
 export interface LifecycleProjection {
@@ -56,11 +52,9 @@ export function createLifecycle(now = Date.now()): SubagentLifecycle {
   return {
     startedAt: now,
     stateSince: now,
-    lastHealthyAt: now,
     cancelUnconfirmed: false,
     delivery: "pending",
     stalledNotified: false,
-    hangAdvisorySent: false,
   };
 }
 
@@ -127,6 +121,7 @@ export function observeActivity(
   snapshot: ActivitySnapshot,
   now = Date.now(),
 ): SubagentLifecycle {
+  if (lc.lastActivity && snapshot.ts < lc.lastActivity.ts) return lc;
   if (lc.interruptRequestedAt !== undefined && snapshot.ts <= lc.interruptRequestedAt) {
     return lc;
   }
@@ -143,9 +138,7 @@ export function observeActivity(
     ...lc,
     interruptRequestedAt: clearedInterrupt,
     lastActivity: snapshot,
-    lastActivityAt: snapshot.ts,
-    lastHealthyAt: now,
-    unhealthySince: undefined,
+    unhealthySince: lc.lastActivity?.ts === snapshot.ts ? lc.unhealthySince : undefined,
     stateSince: changed ? now : lc.stateSince,
   };
 }
@@ -158,20 +151,10 @@ export function observeBlockInspection(
   const prevLabel = projectLifecycle(lc, now).label;
   let next: SubagentLifecycle = { ...lc, lastPane: inspection };
 
-  if (inspection.kind === "present" && !inspection.ended) {
-    next.lastHealthyAt = now;
+  if (inspection.kind === "present" && inspection.alive) {
     next.unhealthySince = undefined;
-    if (
-      next.interruptRequestedAt !== undefined &&
-      inspection.agentStatus === "working" &&
-      inspection.observedAt > next.interruptRequestedAt + 1_000
-    ) {
-      next.interruptRequestedAt = undefined;
-    }
-  } else if (inspection.kind === "unavailable" || inspection.kind === "missing") {
-    if (next.unhealthySince === undefined) {
-      next.unhealthySince = now;
-    }
+  } else if (inspection.kind !== "present") {
+    next.unhealthySince ??= now;
   }
 
   const nextLabel = projectLifecycle(next, now).label;
@@ -247,17 +230,6 @@ export function projectLifecycle(lc: SubagentLifecycle, now = Date.now()): Lifec
     };
   }
 
-  if (lc.lastPane?.kind === "present" && lc.lastPane.agentStatus === "blocked") {
-    return {
-      label: "blocked",
-      detail: lc.lastPane.statusMessage,
-      isActive: true,
-      isTerminal: false,
-      elapsedMs,
-      stateDurationMs,
-    };
-  }
-
   if (lc.lastActivity) {
     if (lc.lastActivity.state === "active") {
       return {
@@ -298,35 +270,15 @@ export function projectLifecycle(lc: SubagentLifecycle, now = Date.now()): Lifec
     }
   }
 
-  if (lc.lastPane?.kind === "present") {
-    if (lc.lastPane.agentStatus === "working") {
-      return {
-        label: "active",
-        isActive: true,
-        isTerminal: false,
-        elapsedMs,
-        stateDurationMs,
-      };
-    }
-    if (lc.lastPane.agentStatus === "idle") {
-      return {
-        label: "waiting for you",
-        isActive: false,
-        isTerminal: false,
-        elapsedMs,
-        stateDurationMs,
-      };
-    }
-    if (lc.lastPane.alive) {
-      return {
-        label: "running",
-        detail: lc.lastPane.foregroundName,
-        isActive: true,
-        isTerminal: false,
-        elapsedMs,
-        stateDurationMs,
-      };
-    }
+  if (lc.lastPane?.kind === "present" && lc.lastPane.alive) {
+    return {
+      label: "running",
+      detail: lc.lastPane.foregroundName,
+      isActive: true,
+      isTerminal: false,
+      elapsedMs,
+      stateDurationMs,
+    };
   }
 
   return {

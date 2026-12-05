@@ -56,8 +56,6 @@ describe("agent mode", () => {
       },
     };
     const config = defaultRexAgentsConfig();
-    config.rex.useEventStream = false;
-    config.outcomeLedger = false;
     createRexAgentsExtension({
       agentDir: tempDir,
       config,

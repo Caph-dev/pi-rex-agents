@@ -1,34 +1,8 @@
 {
-  "status": {
-    "enabled": true
-  },
-  "rex": {
-    "allowOutsideRex": false,
-    "useEventStream": true
-  },
-  "panes": {
-    "mode": "grouped",
-    "direction": "right",
-    "maxPerTab": 4
-  },
-  "behavior": {
-    "closeOnDone": true,
-    "separateChildSessions": false
-  },
-  "models": {
-    "agents": {},
-    "tasks": {},
-    "tasksThinking": {}
-  },
-  "spawning": {
-    "maxDepth": 3
-  },
-  "supervision": {
-    "pollIntervalMs": 1500,
-    "hangWarningMinutes": 15
-  },
-  "guidelines": {
-    "launchRoster": true
-  },
-  "outcomeLedger": true
+  "status": { "enabled": true },
+  "rex": { "allowOutsideRex": false },
+  "panes": { "mode": "grouped", "direction": "right", "maxPerTab": 4 },
+  "behavior": { "closeOnDone": true },
+  "spawning": { "maxDepth": 3 },
+  "models": {}
 }

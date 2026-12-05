@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { RexClient, RexCliError, type RexExecOptions, type RexExecutor } from "../../src/rex/cli.ts";
+import {
+  classifyRexErrorText, createNodeRexExecutor, inspectRexBlock, RexClient, RexCliError,
+  type RexExecOptions, type RexExecutor,
+} from "../../src/rex/client.ts";
 import { RexSurfaceProvider } from "../../src/rex/surface.ts";
 
 interface RecordedCall {
@@ -21,7 +23,8 @@ function createFakeRex(handler: (args: string[], stdin?: string) => { stdout?: s
       const res = handler(copied, options?.stdin);
       const exitCode = res.exitCode ?? 0;
       if (exitCode !== 0) {
-        throw new RexCliError(res.stderr ?? "error", "error", { exitCode, stderr: res.stderr });
+        const stderr = res.stderr ?? "error";
+        throw new RexCliError(stderr, classifyRexErrorText(stderr), { exitCode, stderr });
       }
       return {
         stdout: res.stdout ?? "",
@@ -29,12 +32,52 @@ function createFakeRex(handler: (args: string[], stdin?: string) => { stdout?: s
         exitCode: 0,
       };
     },
-    spawnStream() {
-      return new EventEmitter() as never;
-    },
   };
   return { client: new RexClient(executor), calls };
 }
+
+describe("RexClient process inspection", () => {
+  it("only calls process and handles live, exited, missing, and unavailable blocks", async () => {
+    const replies = [
+      { stdout: JSON.stringify({ foreground: { name: "pi" }, last_exit: null }) },
+      { stdout: JSON.stringify({ last_exit: { exit_code: 7 } }) },
+      { stdout: JSON.stringify({ last_exit: 0 }) },
+      { exitCode: 1, stderr: "no such session" },
+      { exitCode: 2, stderr: "connection refused" },
+      { stdout: "not json" },
+    ];
+    const { client, calls } = createFakeRex(() => replies.shift()!);
+    const inspect = () => inspectRexBlock(client, "s1", "b1");
+    const alive = await inspect();
+    assert.ok(alive.kind === "present" && alive.alive && !alive.ended);
+    assert.equal(alive.foregroundName, "pi");
+    const exited = await inspect();
+    assert.ok(exited.kind === "present" && exited.ended && !exited.alive);
+    assert.equal(exited.exitCode, 7);
+    const exitedZero = await inspect();
+    assert.ok(exitedZero.kind === "present" && exitedZero.ended);
+    assert.equal(exitedZero.exitCode, 0);
+    assert.deepEqual(await inspect(), { kind: "missing" });
+    assert.deepEqual(await inspect(), { kind: "unavailable", error: "connection refused" });
+    assert.equal((await inspect()).kind, "unavailable");
+    assert.deepEqual(calls.map(({ args }) => args), Array.from({ length: 6 }, () => ["block", "call", "-s", "s1", "-b", "b1", "process"]));
+  });
+
+  it("pipes input and classifies nonzero exit, timeout, and abort", async () => {
+    const executor = createNodeRexExecutor(() => process.execPath);
+    const echo = await executor.exec(["-e", 'process.stdin.pipe(process.stdout)'], { stdin: "hello\n" });
+    assert.deepEqual(echo, { exitCode: 0, stdout: "hello\n", stderr: "" });
+    await assert.rejects(executor.exec(["-e", 'console.error("no matching block"); process.exit(3)']), {
+      kind: "not_found", exitCode: 3,
+    });
+    const long = ["-e", "setInterval(() => {}, 1_000)"];
+    await assert.rejects(executor.exec(long, { timeoutMs: 20 }), { kind: "timeout" });
+    const controller = new AbortController();
+    const running = executor.exec(long, { signal: controller.signal });
+    controller.abort();
+    await assert.rejects(running, { kind: "aborted" });
+  });
+});
 
 describe("RexSurfaceProvider placement, launch & control", () => {
   let tempDir: string;
@@ -151,7 +194,7 @@ describe("RexSurfaceProvider placement, launch & control", () => {
         name: "wt-feat",
         cwd: tempDir,
         scriptPath,
-        scriptPreamble: "export PI_PROGRAM_STATUS=1",
+        scriptPreamble: "export LAUNCH_TEST=1",
         command: "pi",
         worktreeSession: true,
         sessionLabel: "repo-feat",
@@ -183,21 +226,7 @@ describe("RexSurfaceProvider placement, launch & control", () => {
       }
       return { stdout: "{}" };
     });
-
-    // Ensure classifyRexErrorText triggers not_found inside closeBlock
-    const customExec: RexExecutor = {
-      async exec(args) {
-        calls.push({ args: [...args] });
-        if (args[0] === "block" && args[1] === "close") {
-          throw new RexCliError("not_found", "not_found");
-        }
-        return { stdout: "{}", stderr: "", exitCode: 0 };
-      },
-      spawnStream() {
-        return new EventEmitter() as never;
-      },
-    };
-    const surface = new RexSurfaceProvider({ client: new RexClient(customExec) });
+    const surface = new RexSurfaceProvider({ client });
     await surface.sendEscape("session:s1", "block:b1");
     await surface.closeBlock("session:s1", "block:b1");
 

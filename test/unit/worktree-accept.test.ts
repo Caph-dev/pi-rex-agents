@@ -156,11 +156,12 @@ describe("Managed Git worktrees and accept checks", () => {
     assert.equal(rejected.verdict, "rejected");
 
     const skipped = await verifyAcceptInParent({
-      accept: { run: "echo should-not-run" },
+      accept: { run: "touch ran-after-failure" },
       cwd: repoDir,
       childOutcome: "failed",
     });
     assert.equal(skipped.verdict, "skipped");
+    assert.equal(existsSync(join(repoDir, "ran-after-failure")), false);
   });
 
 });

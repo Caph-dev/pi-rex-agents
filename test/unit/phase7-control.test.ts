@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -40,11 +40,11 @@ describe("phase 7 child control", () => {
     const runtime = emptyRuntime();
     const deps = {
       runtime,
-      config: { ...defaultRexAgentsConfig(), outcomeLedger: false },
+      config: defaultRexAgentsConfig(),
       surface: {
         async readScreen(_sessionId: string, _blockId: string, lines = 40) {
           screenReads.push(lines);
-          return "pi: command not found\n__REX_AGENT_DONE_127__\n";
+          return "pi: command not found\n";
         },
         async closeBlock(_sessionId: string, blockId: string) {
           closed.push(blockId);
@@ -69,8 +69,7 @@ describe("phase 7 child control", () => {
     const failedDetails = failedDelivery?.details as SubagentResultDetails;
     assert.equal(failedDetails.outcome, "failed");
     assert.equal(failedDetails.keepOpen, true);
-    assert.equal(failedDetails.summary.includes("command not found"), true);
-    assert.equal(failedDetails.summary.includes("__REX_AGENT_DONE_127__"), false);
+    assert.equal(failedDetails.summary, "pi: command not found");
     assert.deepEqual(screenReads, [120]);
     assert.deepEqual(closed, []);
 
@@ -97,6 +96,33 @@ describe("phase 7 child control", () => {
     const stayedDetails = runtime.heldDeliveries.at(-1)?.details as SubagentResultDetails;
     assert.equal(stayedDetails.keepOpen, true);
     assert.deepEqual(closed, [succeeded.blockId]);
+    assert.deepEqual(screenReads, [120]);
+  });
+
+  it("uses failure summaries from the sidecar or session without terminal capture", async () => {
+    const runtime = emptyRuntime();
+    let captures = 0;
+    const deps = {
+      runtime,
+      config: defaultRexAgentsConfig(),
+      surface: { async readScreen() { captures++; return "terminal output"; } } as unknown as RexSurfaceProvider,
+      childEntryPath: join(tempDir, "child.ts"),
+    };
+    for (const source of ["sidecar", "session"]) {
+      const run = makeRun(tempDir, source, "worker");
+      const summary = `failure summary from ${source}`;
+      if (source === "session") {
+        writeFileSync(run.sessionFile, `${JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "text", text: summary }] } })}\n`);
+      }
+      writeExitSidecarAtomic(run.sessionFile, {
+        type: "error", errorMessage: "Child failed", summary: source === "sidecar" ? summary : undefined,
+      });
+      await monitorOrdinaryRun(deps, run, tempDir);
+      const details = runtime.heldDeliveries.at(-1)?.details as SubagentResultDetails;
+      assert.equal(details.outcome, "failed");
+      assert.equal(details.summary, summary);
+    }
+    assert.equal(captures, 0);
   });
 
   it("rex_agent_stop with scope turn interrupts and scope run stops", async () => {
@@ -171,7 +197,6 @@ describe("phase 7 child control", () => {
             observedAt: Date.now(),
             alive: !ended,
             ended,
-            agentStatus: "unknown" as const,
             foregroundPid: 123,
             childPid: 123,
           };
@@ -309,9 +334,15 @@ describe("phase 7 child control", () => {
     );
   });
 
-  it("a non-git worktree error ends with a next step", async () => {
+  it("a non-git worktree error ends with a next step", async (t) => {
     const bare = join(tempDir, "not-a-repo");
     mkdirSync(bare);
+    const ceiling = process.env.GIT_CEILING_DIRECTORIES;
+    process.env.GIT_CEILING_DIRECTORIES = realpathSync(tempDir);
+    t.after(() => {
+      if (ceiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
+      else process.env.GIT_CEILING_DIRECTORIES = ceiling;
+    });
     await assert.rejects(
       () =>
         createManagedWorktree({
@@ -364,7 +395,6 @@ function emptyRuntime(): SubagentRuntimeState {
   return {
     runningSubagents: new Map(),
     heldDeliveries: [],
-    eventWatchers: new Map(),
   };
 }
 

@@ -2,26 +2,15 @@ import { copyToClipboard, type ExtensionAPI, type ExtensionCommandContext } from
 import { discoverVisibleAgents, loadAgentDefinition } from "../core/catalog.ts";
 import {
   getRexAgentsConfigPath,
-  readHerdrImportableConfig,
-  writeTaskModelsConfig,
-  type HerdrImportPayload,
+  writeRoleModelsConfig,
   type LoadedRexConfig,
-  type ModelConfig,
   type RexAgentsConfig,
-  type TaskCategory,
-  type ThinkingLevel,
 } from "../core/config.ts";
 import { NEXT_STEP_DOCTOR, appendNextStep, shellQuote } from "../core/host-text.ts";
 import { projectLifecycle } from "../core/lifecycle.ts";
-import { isThinkingLevel, resolveRuntimePlans } from "../core/routing.ts";
 import { launchSubagent, stopSubagent, type RunnerDependencies, type RunningSubagent } from "../core/runner.ts";
 import { inspectWorktree, readWorktreeRegistry, removeManagedWorktree } from "../core/worktree.ts";
-import {
-  formatRexDoctorReport,
-  inspectCategoryModels,
-  inspectParentPi,
-  readOutcomeLedgerTail,
-} from "./doctor.ts";
+import { formatRexDoctorReport, inspectParentPi, inspectRoleModels } from "./doctor.ts";
 
 function splitFirstToken(raw: string): { head: string; rest: string } {
   const trimmed = raw.trim();
@@ -33,284 +22,57 @@ function splitFirstToken(raw: string): { head: string; rest: string } {
   };
 }
 
-const WRITE_MODELS_TOOL = "rex_agent_write_models";
-const LET_MODEL_DRAFT = "Let the model draft";
-const CANCEL = "Cancel";
-const CANCEL_KEEP = "Cancel (keep unchanged)";
-const APPROVE_WRITE = "Approve & Write rex-agents/config.json";
-const SKIP = "Skip";
-const BUILTIN_ROLES = ["scout", "worker", "reviewer", "planner"] as const;
-const WIZARD_CATEGORIES: readonly { category: TaskCategory; required: boolean }[] = [
-  { category: "coding", required: true },
-  { category: "review", required: true },
-  { category: "recon", required: true },
-  { category: "architecture", required: true },
-  { category: "qa", required: false },
-  { category: "docs", required: false },
-];
-
-interface InitHost {
-  pi: ExtensionAPI;
-  ctx: ExtensionCommandContext;
-  agentDir: string;
-  examplePath: string;
-  refreshConfig: () => void;
-  configFile: () => LoadedRexConfig;
-  onConfigUpdated: (next: RexAgentsConfig) => void;
-}
-
-function initFlags(raw: string): { draft: boolean; importHerdr: boolean } {
-  const tokens = raw.trim().split(/\s+/).filter(Boolean);
-  return {
-    draft: tokens.includes("--draft"),
-    importHerdr: tokens.includes("--import-herdr"),
-  };
-}
-
-function enableWriteModels(pi: ExtensionAPI): void {
-  const current = pi.getActiveTools();
-  if (current.includes(WRITE_MODELS_TOOL)) return;
-  pi.setActiveTools([...current, WRITE_MODELS_TOOL]);
-}
-
-function enableModelDraft(pi: ExtensionAPI, ctx: ExtensionCommandContext): void {
-  enableWriteModels(pi);
-  ctx.ui.notify("rex_agent_write_models is enabled for this session. Nothing was written.", "info");
-}
-
-function refuseWithoutUi(ctx: ExtensionCommandContext): boolean {
-  if (ctx.hasUI) return false;
-  ctx.ui.notify("Refusing config write without interactive UI approval.", "error");
-  return true;
-}
-
-function authenticatedModelIds(ctx: ExtensionCommandContext): string[] {
-  const available = ctx.modelRegistry?.getAvailable?.() ?? [];
-  const seen = new Set<string>();
-  const ids: string[] = [];
-  for (const model of available) {
-    const id = `${model.provider}/${model.id}`;
-    if (seen.has(id)) continue;
-    seen.add(id);
-    ids.push(id);
-  }
-  return ids;
-}
-
-function sessionModelId(ctx: ExtensionCommandContext): string | undefined {
-  const model = ctx.model;
-  if (!model) return undefined;
-  return `${model.provider}/${model.id}`;
-}
-
-function parentThinkingLevel(pi: ExtensionAPI): ThinkingLevel {
-  const level = pi.getThinkingLevel();
-  return isThinkingLevel(level) ? level : "medium";
-}
-
-function modelsForPreview(
-  base: ModelConfig,
-  tasks: Partial<Record<TaskCategory, string[]>>,
-  tasksThinking: Partial<Record<TaskCategory, ThinkingLevel>> | undefined,
-  agents?: Record<string, string>,
-): ModelConfig {
-  return {
-    ...base,
-    agents: agents ? { ...base.agents, ...agents } : base.agents,
-    tasks,
-    tasksThinking: tasksThinking ?? base.tasksThinking,
-  };
-}
-
-function thinkingForCategory(category: TaskCategory, cwd: string): ThinkingLevel {
-  for (const role of BUILTIN_ROLES) {
-    const def = loadAgentDefinition(role, { cwd });
-    if (def?.task !== category || !def.thinking || !isThinkingLevel(def.thinking)) continue;
-    return def.thinking;
-  }
-  return "low";
-}
-
-function builtinRoleLines(options: {
-  cwd: string;
-  modelConfig: ModelConfig;
-  parentModel?: string;
-  parentThinking: ThinkingLevel;
-  authenticated: ReadonlySet<string>;
-}): string[] {
-  return BUILTIN_ROLES.map((role) => {
-    const def = loadAgentDefinition(role, { cwd: options.cwd });
-    let model = "(unresolved)";
-    try {
-      const plans = resolveRuntimePlans({
-        agentName: role,
-        agentModel: def?.model,
-        agentThinking: def?.thinking,
-        agentTask: def?.task,
-        modelConfig: options.modelConfig,
-        parentModel: options.parentModel,
-        parentThinking: options.parentThinking,
-      });
-      const first = plans[0];
-      if (first) model = first.model;
-    } catch {
-      model = "(unresolved)";
-    }
-    const catalog = options.authenticated.has(model) ? "authenticated" : "not authenticated";
-    return `${role} → ${model} (${catalog})`;
-  });
-}
-
-async function confirmHerdrImport(host: InitHost, imported: HerdrImportPayload): Promise<void> {
-  const { pi, ctx, agentDir, examplePath, refreshConfig, configFile, onConfigUpdated } = host;
-  if (refuseWithoutUi(ctx)) return;
-  refreshConfig();
-  const targetPath = getRexAgentsConfigPath(agentDir);
-  const tasks = imported.models.tasks ?? {};
-  const tasksThinking = imported.models.tasksThinking;
-  const modelConfig = modelsForPreview(configFile().config.models, tasks, tasksThinking, imported.models.agents);
-  const roles = builtinRoleLines({
-    cwd: ctx.cwd,
-    modelConfig,
-    parentModel: sessionModelId(ctx),
-    parentThinking: parentThinkingLevel(pi),
-    authenticated: new Set(authenticatedModelIds(ctx)),
-  });
-  const preview = [
-    `Import settings from ${imported.sourcePath} → ${targetPath}:`,
-    ...Object.entries(tasks).map(
-      ([cat, models]) =>
-        `  ${cat}: ${(models ?? []).join(", ")} (thinking: ${tasksThinking?.[cat as TaskCategory] ?? "default"})`,
-    ),
-    ...roles,
-  ].join("\n");
-  const choice = await ctx.ui.select(preview, [CANCEL_KEEP, APPROVE_WRITE, LET_MODEL_DRAFT], {
-    timeout: 60_000,
-    blockedKind: "permission",
-  });
-  if (choice === LET_MODEL_DRAFT) {
-    enableModelDraft(pi, ctx);
+async function runRexInit(
+  ctx: ExtensionCommandContext,
+  agentDir: string,
+  onConfigUpdated: (config: RexAgentsConfig) => void,
+): Promise<void> {
+  if (!ctx.hasUI) {
+    ctx.ui.notify("/rex-init requires interactive UI approval.", "error");
     return;
   }
-  if (choice !== APPROVE_WRITE) {
-    ctx.ui.notify("Import cancelled; no config file written.", "info");
-    return;
-  }
-  const saved = writeTaskModelsConfig({
-    agentDir,
-    examplePath,
-    tasks,
-    tasksThinking,
-    tasksMeta: {
-      generatedAt: new Date().toISOString(),
-      method: "imported-from-herdr-agents",
-    },
-    patchSections: {
-      ...(imported.models.default ? { defaultModel: imported.models.default } : {}),
-      ...(imported.models.agents ? { agents: imported.models.agents } : {}),
-      ...(imported.panes ? { panes: imported.panes } : {}),
-      ...(imported.supervision ? { supervision: imported.supervision } : {}),
-      ...(imported.status ? { status: imported.status } : {}),
-    },
-  });
-  onConfigUpdated(saved.config);
-  ctx.ui.notify([`Saved imported configuration to ${saved.path}.`, ...roles].join("\n"), "info");
-}
-
-async function chooseTaskModels(host: InitHost): Promise<void> {
-  const { pi, ctx, agentDir, examplePath, refreshConfig, configFile, onConfigUpdated } = host;
-  if (refuseWithoutUi(ctx)) return;
-  const ids = authenticatedModelIds(ctx);
-  const targetPath = getRexAgentsConfigPath(agentDir);
+  const ids = [...new Set(ctx.modelRegistry?.getAvailable?.().map(({ provider, id }) => `${provider}/${id}`))];
   if (ids.length === 0) {
-    ctx.ui.notify(
-      `No authenticated models found in registry. Configure ${targetPath} manually or authenticate a provider first.`,
-      "warning",
-    );
+    ctx.ui.notify("No authenticated models found. Authenticate a provider before running /rex-init.", "warning");
     return;
   }
-  const authenticated = new Set(ids);
-  const tasks: Partial<Record<TaskCategory, string[]>> = {};
-  const tasksThinking: Partial<Record<TaskCategory, ThinkingLevel>> = {};
-  for (const step of WIZARD_CATEGORIES) {
-    const choice = await ctx.ui.select(
-      `Choose an authenticated model for ${step.category}`,
-      [
-        ...ids,
-        ...(step.required ? [] : [SKIP]),
-        ...(step.category === "coding" ? [LET_MODEL_DRAFT] : []),
-        CANCEL,
-      ],
-      { timeout: 60_000, blockedKind: "question" },
-    );
-    if (choice === LET_MODEL_DRAFT) {
-      enableModelDraft(pi, ctx);
+
+  const roles = discoverVisibleAgents({ cwd: ctx.cwd, agentDir });
+  if (roles.length === 0) {
+    ctx.ui.notify("No visible Rex roles found.", "info");
+    return;
+  }
+  const useParent = "Use parent model";
+  const approve = "Approve & Write rex-agents/config.json";
+  const models: RexAgentsConfig["models"] = Object.create(null);
+  const summary: string[] = [];
+  for (const role of roles) {
+    const choice = await ctx.ui.select(`Choose a model for ${role.name}`, [...ids, useParent, "Cancel"], {
+      timeout: 60_000,
+      blockedKind: "question",
+    });
+    if (!choice || (choice !== useParent && !ids.includes(choice))) {
+      ctx.ui.notify("Initialization cancelled. Config unchanged.", "info");
       return;
     }
-    if (!step.required && choice === SKIP) continue;
-    if (!choice || !authenticated.has(choice)) {
-      ctx.ui.notify("Initialization cancelled; no file written.", "info");
-      return;
-    }
-    tasks[step.category] = [choice];
-    tasksThinking[step.category] = thinkingForCategory(step.category, ctx.cwd);
+    if (choice !== useParent) models[role.name] = choice;
+    const override = role.model?.trim();
+    summary.push(`${role.name} → ${choice}${override ? ` (role frontmatter pins ${override})` : ""}`);
   }
 
-  refreshConfig();
-  const roles = builtinRoleLines({
-    cwd: ctx.cwd,
-    modelConfig: modelsForPreview(configFile().config.models, tasks, tasksThinking),
-    parentModel: sessionModelId(ctx),
-    parentThinking: parentThinkingLevel(pi),
-    authenticated,
-  });
-  const summary = [
-    `Write task models → ${targetPath}:`,
-    ...WIZARD_CATEGORIES.map((step) => {
-      const chosen = tasks[step.category];
-      if (!chosen) return `  ${step.category}: skipped`;
-      return `  ${step.category}: ${chosen.join(", ")} [${tasksThinking[step.category]}]`;
-    }),
-    ...roles,
-  ].join("\n");
-  const choice = await ctx.ui.select(summary, [CANCEL_KEEP, APPROVE_WRITE, LET_MODEL_DRAFT], {
+  const path = getRexAgentsConfigPath(agentDir);
+  const preview = summary.join("\n");
+  const choice = await ctx.ui.select(`Write role models to ${path}?\n${preview}`, ["Cancel (keep unchanged)", approve], {
     timeout: 60_000,
     blockedKind: "permission",
   });
-  if (choice === LET_MODEL_DRAFT) {
-    enableModelDraft(pi, ctx);
+  if (choice !== approve) {
+    ctx.ui.notify("Initialization cancelled. Config unchanged.", "info");
     return;
   }
-  if (choice !== APPROVE_WRITE) {
-    ctx.ui.notify("Initialization cancelled; no file written.", "info");
-    return;
-  }
-  const saved = writeTaskModelsConfig({
-    agentDir,
-    examplePath,
-    tasks,
-    tasksThinking,
-    tasksMeta: {
-      generatedAt: new Date().toISOString(),
-      method: "category-select",
-    },
-  });
+  const saved = writeRoleModelsConfig({ agentDir, models });
   onConfigUpdated(saved.config);
-  ctx.ui.notify([`Saved task routing config to ${saved.path}.`, ...roles].join("\n"), "info");
-}
-
-async function runRexInit(host: InitHost, args: string): Promise<void> {
-  const flags = initFlags(args);
-  const imported = flags.draft ? null : readHerdrImportableConfig(host.agentDir);
-  if (flags.importHerdr && !flags.draft && !imported) {
-    host.ctx.ui.notify("No existing ~/.pi/agent/herdr-agents/config.json found to import.", "warning");
-    return;
-  }
-  if (imported && !flags.draft) {
-    await confirmHerdrImport(host, imported);
-    return;
-  }
-  await chooseTaskModels(host);
+  ctx.ui.notify(`Saved role models to ${saved.path}.\n${preview}`, "info");
 }
 
 const FOCUS_ACTION = "Focus";
@@ -383,14 +145,12 @@ async function runAgentAction(
 export function registerRexCommands(options: {
   pi: ExtensionAPI;
   deps: RunnerDependencies;
-  config: RexAgentsConfig;
-  examplePath: string;
   agentDir: string;
   refreshConfig: () => void;
   configFile: () => LoadedRexConfig;
   onConfigUpdated: (next: RexAgentsConfig) => void;
 }): void {
-  const { pi, deps, examplePath, agentDir, refreshConfig, configFile, onConfigUpdated } = options;
+  const { pi, deps, agentDir, refreshConfig, configFile, onConfigUpdated } = options;
 
   // 1. /rex-agent <role> <task> | /rex-agent list
   pi.registerCommand("rex-agent", {
@@ -398,7 +158,7 @@ export function registerRexCommands(options: {
     handler: async (args: string, ctx: ExtensionCommandContext) => {
       const trimmed = args.trim();
       if (!trimmed || trimmed === "list") {
-        const agents = discoverVisibleAgents({ cwd: ctx.cwd });
+        const agents = discoverVisibleAgents({ cwd: ctx.cwd, agentDir });
         if (agents.length === 0) {
           ctx.ui.notify("No subagent roles discovered.", "info");
           return;
@@ -416,7 +176,7 @@ export function registerRexCommands(options: {
         return;
       }
 
-      const def = loadAgentDefinition(roleName, { cwd: ctx.cwd });
+      const def = loadAgentDefinition(roleName, { cwd: ctx.cwd, agentDir });
       if (!def) {
         ctx.ui.notify(`Role "${roleName}" not found. Run /rex-agent list to see available roles.`, "error");
         return;
@@ -539,39 +299,33 @@ export function registerRexCommands(options: {
     },
   });
 
-  // 3. /rex-init [--draft | --import-herdr]
   pi.registerCommand("rex-init", {
-    description: "Initialize ~/.pi/agent/rex-agents/config.json (--draft, --import-herdr)",
-    handler: async (args: string, ctx: ExtensionCommandContext) => {
-      await runRexInit(
-        { pi, ctx, agentDir, examplePath, refreshConfig, configFile, onConfigUpdated },
-        args,
-      );
+    description: "Choose model preferences for visible Rex subagent roles",
+    handler: async (_args: string, ctx: ExtensionCommandContext) => {
+      try {
+        await runRexInit(ctx, agentDir, onConfigUpdated);
+      } catch (error) {
+        ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+      }
     },
   });
 
   pi.registerCommand("rex-doctor", {
-    description: "Check Rex, the pi binary, config, and category models",
+    description: "Check Rex connectivity, the Pi binary, config, and role models",
     handler: async (_args: string, ctx: ExtensionCommandContext) => {
       refreshConfig();
       const state = configFile();
-      const available = ctx.modelRegistry?.getAvailable?.() ?? [];
-      const catalog = available.length === 0 ? null : available.map((model) => `${model.provider}/${model.id}`);
+      const catalog = ctx.modelRegistry?.getAvailable?.().map(({ provider, id }) => `${provider}/${id}`) ?? null;
       const piBinary = inspectParentPi();
-      const models = inspectCategoryModels({
-        configError: state.error,
-        tasks: state.config.models.tasks,
-        catalog,
-      });
+      const models = inspectRoleModels({ configError: state.error, models: state.config.models, catalog });
+      const rexConnected = await deps.surface.isAvailable();
       const text = formatRexDoctorReport({
-        rexBlockSet: Boolean(process.env.REX_BLOCK?.trim()),
+        rexStatusText: rexConnected ? "Rex connected." : deps.surface.setupHint(),
         piText: piBinary.text,
         configError: state.error,
         modelText: models.text,
-        ledgerLines: readOutcomeLedgerTail(agentDir),
       });
-      const warning = Boolean(state.error) || !piBinary.ok || !models.ok;
-      ctx.ui.notify(text, warning ? "warning" : "info");
+      ctx.ui.notify(text, rexConnected && !state.error && piBinary.ok && models.ok ? "info" : "warning");
     },
   });
 }

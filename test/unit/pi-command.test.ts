@@ -112,7 +112,7 @@ describe("buildPiCommand", () => {
     assertPrompt(args, options.artifactDir, options.prompt);
     assert.equal(built.sentinelFile, join(options.artifactDir, "sentinel-run-1.done"));
     assert.equal(readFileSync(built.sentinelFile, "utf8"), "0\n");
-    assert.match(stdout, /__REX_AGENT_DONE_0__/);
+    assert.equal(stdout, "");
     assert.equal(built.activityFile, join(options.artifactDir, "activity-run-1.json"));
     assert.equal(childEnv.PI_REX_AGENT_ACTIVITY_FILE, built.activityFile);
   });
@@ -230,12 +230,11 @@ describe("buildPiCommand", () => {
       PI_REX_AGENT_ACCEPT_CMD: options.acceptCommand,
     });
     assert.equal(childEnv.PI_DENY_TOOLS, "rex_agent,edit");
-    assert.equal(childEnv.PI_PROGRAM_STATUS, "1");
     assert.equal(childEnv.OSC7577_TOKEN, undefined);
     assert.equal(childEnv.PATH, binDir);
     assert.equal(childEnv.PI_CODING_AGENT_DIR, localAgentDir);
     assert.equal(readFileSync(built.sentinelFile, "utf8"), "7\n");
-    assert.match(stdout, /__REX_AGENT_DONE_7__/);
+    assert.equal(stdout, "");
   });
 });
 

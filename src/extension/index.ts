@@ -8,13 +8,11 @@ import {
   getRexAgentsConfigPath,
   loadRexAgentsConfig,
   resolveAgentConfigDir,
-  writeTaskModelsConfig,
+  THINKING_LEVELS,
   type LoadedRexConfig,
   type RexAgentsConfig,
-  type TaskCategory,
 } from "../core/config.ts";
 import { projectLifecycle } from "../core/lifecycle.ts";
-import { THINKING_LEVELS } from "../core/routing.ts";
 import {
   cleanupRuntimeOnShutdown,
   flushHeldDeliveries,
@@ -33,7 +31,6 @@ import { createWidgetController, formatShortDuration } from "./widget.ts";
 
 const EXTENSION_DIR = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_CHILD_ENTRY_PATH = join(EXTENSION_DIR, "child.ts");
-export const DEFAULT_CONFIG_EXAMPLE_PATH = join(EXTENSION_DIR, "..", "..", "config.json.example");
 
 export const REX_AGENTS_NAMESPACE: ToolNamespace = {
   name: "rex_agents",
@@ -47,7 +44,7 @@ const ThinkingSchema = Type.Union(
   THINKING_LEVELS.map((level) => Type.Literal(level)),
   {
     description:
-      "Pi thinking level (off, minimal, low, medium, high, xhigh, max). Omit to inherit role/task/parent defaults.",
+      "Pi thinking level (off, minimal, low, medium, high, xhigh, max). Omit to inherit role or parent defaults.",
   },
 );
 
@@ -64,10 +61,7 @@ const RexAgentParams = Type.Object({
     Type.String({ description: "Role/system-prompt text for bare spawns (dropped when fork=true)." }),
   ),
   model: Type.Optional(
-    Type.String({
-      description:
-        "Exact provider/model-id or task:<category> (coding, review, recon, qa, architecture, docs).",
-    }),
+    Type.String({ description: "Exact provider/model-id." }),
   ),
   thinking: Type.Optional(ThinkingSchema),
   skills: Type.Optional(Type.String({ description: "Comma-separated skill names" })),
@@ -143,44 +137,16 @@ const WorktreeRemoveParams = Type.Object({
   ),
 });
 
-const TasksMapSchema = Type.Object({
-  coding: Type.Optional(Type.Array(Type.String())),
-  review: Type.Optional(Type.Array(Type.String())),
-  recon: Type.Optional(Type.Array(Type.String())),
-  qa: Type.Optional(Type.Array(Type.String())),
-  architecture: Type.Optional(Type.Array(Type.String())),
-  docs: Type.Optional(Type.Array(Type.String())),
-});
-
-const ThinkingMapSchema = Type.Object({
-  coding: Type.Optional(ThinkingSchema),
-  review: Type.Optional(ThinkingSchema),
-  recon: Type.Optional(ThinkingSchema),
-  qa: Type.Optional(ThinkingSchema),
-  architecture: Type.Optional(ThinkingSchema),
-  docs: Type.Optional(ThinkingSchema),
-});
-
-const WriteModelsParams = Type.Object({
-  tasks: TasksMapSchema,
-  tasksThinking: Type.Optional(ThinkingMapSchema),
-  note: Type.Optional(Type.String({ description: "Short rationale shown in user confirmation prompt" })),
-});
-
 export interface RexAgentsExtensionOptions {
   childEntryPath?: string;
-  configExamplePath?: string;
   surface?: RexSurfaceProvider;
   config?: RexAgentsConfig;
   agentDir?: string;
 }
 
 export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}) {
-  let writeApprovalInFlight = false;
-
   return function rexAgentsExtension(pi: ExtensionAPI): void {
     const agentDir = options.agentDir ?? resolveAgentConfigDir();
-    const examplePath = options.configExamplePath ?? DEFAULT_CONFIG_EXAMPLE_PATH;
     const loaded = options.config
       ? {
           path: getRexAgentsConfigPath(agentDir),
@@ -188,7 +154,7 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
           error: null,
           config: options.config,
         }
-      : loadRexAgentsConfig({ agentDir, examplePath });
+      : loadRexAgentsConfig({ agentDir });
     const config = loaded.config;
     let configFile: LoadedRexConfig = { ...loaded, config };
     const watchFile = options.config === undefined;
@@ -231,7 +197,7 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
         }
       }
       if (mtimeMs === configFile.mtimeMs) return;
-      const next = loadRexAgentsConfig({ agentDir, examplePath });
+      const next = loadRexAgentsConfig({ agentDir });
       if (next.error) {
         configFile = { ...configFile, mtimeMs: next.mtimeMs, error: next.error };
         return;
@@ -241,7 +207,6 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
     };
 
     const runtime = getOrCreateRuntimeState();
-    runtime.config = config;
 
     const widget = createWidgetController({ runtime, config });
     runtime.onWidgetChange = () => widget.updateWidget();
@@ -257,10 +222,6 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
 
     registerRexMessageRenderers(pi);
 
-    const rosterGuideline = config.guidelines.launchRoster
-      ? "When launching a coordinated group of Rex subagents, print a concise Markdown roster table (| name | role | model | worktree |)."
-      : undefined;
-
     // 1. rex_agent
     pi.registerTool({
       name: "rex_agent",
@@ -272,7 +233,6 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
       promptGuidelines: [
         "Use rex_agent for parallel research, implementation, or review instead of blocking in one turn.",
         "Do not poll after calling rex_agent; completions arrive automatically as rex_agent_result messages.",
-        ...(rosterGuideline ? [rosterGuideline] : []),
       ],
       parameters: RexAgentParams,
       renderCall: (args, theme) => renderRexAgentCall(args, theme),
@@ -454,77 +414,9 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
       },
     });
 
-    // 7. rex_agent_write_models (inactive until /rex-init "Let the model draft")
-    pi.registerTool({
-      name: "rex_agent_write_models",
-      label: "Rex Agent Write Models",
-      namespace: REX_AGENTS_NAMESPACE,
-      defaultActive: false,
-      description:
-        "Validate and atomically update models.tasks and models.tasksThinking in ~/.pi/agent/rex-agents/config.json after user confirmation.",
-      parameters: WriteModelsParams,
-      renderResult: (res, opts, theme) => renderToolTextResult(res, opts, theme),
-      async execute(_id, params: Static<typeof WriteModelsParams>, _signal, _onUpdate, ctx) {
-        if (!ctx.hasUI || ctx.mode !== "tui") {
-          return {
-            content: [{ type: "text", text: "Refused: rex_agent_write_models requires an interactive TUI parent session for user approval." }],
-            details: undefined,
-            isError: true,
-          };
-        }
-        if (writeApprovalInFlight) {
-          return {
-            content: [{ type: "text", text: "Refused: another model configuration approval prompt is already open." }],
-            details: undefined,
-            isError: true,
-          };
-        }
-        writeApprovalInFlight = true;
-        try {
-          const preview = [
-            `Update rex-agents task model preferences${params.note ? ` (${params.note})` : ""}:`,
-            ...Object.entries(params.tasks).map(
-              ([cat, list]) =>
-                `  ${cat}: ${(list ?? []).join(", ")} (thinking: ${params.tasksThinking?.[cat as TaskCategory] ?? "unchanged"})`,
-            ),
-          ].join("\n");
-          const choice = await ctx.ui.select(
-            preview,
-            ["Cancel (keep unchanged)", "Approve & Write rex-agents/config.json"],
-            { timeout: 60_000, blockedKind: "permission" },
-          );
-          if (choice !== "Approve & Write rex-agents/config.json") {
-            return {
-              content: [{ type: "text", text: "Declined or timed out; config.json was not modified." }],
-              details: { written: false },
-            };
-          }
-          const saved = writeTaskModelsConfig({
-            agentDir,
-            examplePath,
-            tasks: params.tasks,
-            tasksThinking: params.tasksThinking,
-            tasksMeta: {
-              generatedAt: new Date().toISOString(),
-              method: "tool-approved",
-            },
-          });
-          applyConfig(saved.config);
-          return {
-            content: [{ type: "text", text: `Updated task model preferences in ${saved.path}.` }],
-            details: { written: true, path: saved.path, tasks: saved.config.models.tasks },
-          };
-        } finally {
-          writeApprovalInFlight = false;
-        }
-      },
-    });
-
     registerRexCommands({
       pi,
       deps,
-      config,
-      examplePath,
       agentDir,
       refreshConfig,
       configFile: () => configFile,

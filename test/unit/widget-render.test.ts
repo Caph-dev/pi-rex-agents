@@ -80,13 +80,12 @@ describe("Widget width invariants, amber border & tool/command registration", ()
 
   it("shows waiting for you and waiting on child as different labels", () => {
     const user = makeRun("user", "planner", false, "interactive");
-    let userLife = createLifecycle(1_000);
-    userLife = observeBlockInspection(
-      userLife,
-      { kind: "present", observedAt: 2_000, alive: true, ended: false, agentStatus: "idle" },
+    const running = observeBlockInspection(
+      createLifecycle(1_000),
+      { kind: "present", observedAt: 2_000, alive: true, ended: false },
       2_000,
     ).lifecycle;
-    user.lifecycle = userLife;
+    user.lifecycle = observeActivity(running, { ts: 2_100, state: "waiting-user" }, 2_100);
 
     const child = makeRun("child", "worker", false);
     child.lifecycle = observeActivity(
@@ -124,13 +123,13 @@ describe("Widget width invariants, amber border & tool/command registration", ()
     assert.ok(openOnlyHeader.includes("<warning>"));
   });
 
-  it("registers 7 rex_agents tools and 5 rex-* commands", () => {
-    const registeredTools: Array<{ name: string; namespace?: { name: string }; defaultActive?: boolean }> = [];
+  it("registers 6 rex_agents tools and 5 rex-* commands", () => {
+    const registeredTools: Array<{ name: string; namespace?: { name: string } }> = [];
     const registeredCommands: string[] = [];
     const registeredRenderers: string[] = [];
 
     const mockPi = {
-      registerTool: (def: { name: string; namespace?: { name: string }; defaultActive?: boolean }) =>
+      registerTool: (def: { name: string; namespace?: { name: string } }) =>
         registeredTools.push(def),
       registerCommand: (name: string) => registeredCommands.push(name),
       registerMessageRenderer: (name: string) => registeredRenderers.push(name),
@@ -149,7 +148,6 @@ describe("Widget width invariants, amber border & tool/command registration", ()
         "rex_agent_list",
         "rex_agent_resume",
         "rex_agent_stop",
-        "rex_agent_write_models",
         "rex_worktree_list",
         "rex_worktree_remove",
       ].sort(),
@@ -158,8 +156,6 @@ describe("Widget width invariants, amber border & tool/command registration", ()
     for (const t of registeredTools) {
       assert.equal(t.namespace?.name, "rex_agents");
     }
-    const writeTool = registeredTools.find((t) => t.name === "rex_agent_write_models");
-    assert.equal(writeTool?.defaultActive, false);
 
     assert.deepEqual(
       registeredCommands.sort(),

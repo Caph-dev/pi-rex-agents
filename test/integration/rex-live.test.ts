@@ -3,8 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { RexClient } from "../../src/rex/cli.ts";
-import { inspectRexBlock } from "../../src/rex/inspect.ts";
+import { waitForCompletion } from "../../src/core/completion.ts";
+import { inspectRexBlock, RexClient } from "../../src/rex/client.ts";
 import { RexSurfaceProvider } from "../../src/rex/surface.ts";
 
 describe("Live Rex server integration (isolated disposable session)", () => {
@@ -106,17 +106,19 @@ describe("Live Rex server integration (isolated disposable session)", () => {
     assert.equal(l2.windowId, l1.windowId);
     assert.notEqual(l3.windowId, l1.windowId);
 
-    // Poll until l1 exits with code 7, then capture its terminal output.
-    const deadline = Date.now() + 8_000;
-    let insp = await inspectRexBlock(client, testSessionId, l1.blockId);
-    while (Date.now() < deadline && !(insp.kind === "present" && insp.ended)) {
-      await new Promise((r) => setTimeout(r, 120));
-      insp = await inspectRexBlock(client, testSessionId, l1.blockId);
-    }
-
+    // A real process exit without a completion file is reported as an error.
+    const signal = AbortSignal.timeout(8_000);
+    const completion = await waitForCompletion(signal, {
+      intervalMs: 120,
+      inspectBlock: () => inspectRexBlock(client, testSessionId, l1.blockId, { signal }),
+    });
+    assert.equal(completion.reason, "error");
+    assert.equal(completion.exitCode, 7);
+    const insp = await inspectRexBlock(client, testSessionId, l1.blockId);
     assert.equal(insp.kind, "present");
     if (insp.kind === "present") {
       assert.equal(insp.ended, true);
+      assert.equal(insp.alive, false);
       assert.equal(insp.exitCode, 7);
     }
 

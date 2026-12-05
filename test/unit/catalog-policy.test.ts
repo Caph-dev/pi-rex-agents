@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import {
   PARENT_ORCHESTRATION_TOOLS,
@@ -60,19 +60,13 @@ describe("Catalog precedence, deny-tools & session launch policy", () => {
     assert.equal(all.find((a) => a.name === "worker")?.source, "project");
   });
 
-  it("binds bundled roles to recon, coding, review, and architecture", () => {
-    const expected = {
-      scout: { task: "recon", mode: undefined },
-      worker: { task: "coding", mode: undefined },
-      reviewer: { task: "review", mode: undefined },
-      planner: { task: "architecture", mode: "interactive" },
-    } as const;
-    for (const [name, role] of Object.entries(expected)) {
+  it("loads bundled role thinking and planner's interactive finish instructions", () => {
+    for (const [name, thinking] of Object.entries({ scout: "low", worker: "medium", reviewer: "high", planner: "high" })) {
       const def = loadAgentDefinition(name, { cwd: projectDir, agentDir });
-      assert.equal(def?.task, role.task);
-      assert.equal(def?.mode, role.mode);
-      assert.equal(Object.hasOwn(def ?? {}, "autoExit"), false);
-      assert.equal(Object.hasOwn(def ?? {}, "interactive"), false);
+      assert.equal(def?.thinking, thinking);
+      assert.equal(def?.mode, name === "planner" ? "interactive" : undefined);
+      assert.equal(Object.hasOwn(def ?? {}, "task"), false);
+      if (name === "planner") assert.match(def?.body ?? "", /\/rex-done.*rex_agent_done/);
     }
   });
 
@@ -98,15 +92,15 @@ describe("Catalog precedence, deny-tools & session launch policy", () => {
     assert.equal(Object.hasOwn(def ?? {}, "interactive"), false);
   });
 
-  it("rejects an unknown task category in role frontmatter", () => {
+  it("loads model and thinking and ignores obsolete task metadata", () => {
     writeFileSync(
-      join(projectDir, ".pi", "agents", "broken.md"),
-      "---\nname: broken\ntask: shipping\n---\nBody\n",
+      join(projectDir, ".pi", "agents", "custom.md"),
+      "---\nname: custom\ntask: shipping\nmodel: test/pinned\nthinking: max\n---\nBody\n",
     );
-    assert.throws(
-      () => loadAgentDefinition("broken", { cwd: projectDir, agentDir }),
-      /Unknown task category "shipping"/,
-    );
+    const def = loadAgentDefinition("custom", { cwd: projectDir, agentDir });
+    assert.equal(def?.model, "test/pinned");
+    assert.equal(def?.thinking, "max");
+    assert.equal(Object.hasOwn(def ?? {}, "task"), false);
   });
 
   it("denies orchestration tools for spawning:false and trims explicit tool names", () => {
@@ -121,10 +115,9 @@ describe("Catalog precedence, deny-tools & session launch policy", () => {
     const sessionDir = join(rootDir, "sessions");
     const childSession = allocateChildSessionFile({
       parentSessionDir: sessionDir,
-      separateChildSessions: true,
       id: "c1",
     });
-    assert.ok(childSession.includes(`${join(sessionDir, "rex-agents")}`));
+    assert.equal(dirname(childSession), sessionDir);
 
     const parentSession = join(sessionDir, "parent.jsonl");
     mkdirSync(sessionDir, { recursive: true });

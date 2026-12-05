@@ -20,7 +20,7 @@ it("runs the Pi launch and resume scripts and delivers both completions", async 
   const root = mkdtempSync(join(tmpdir(), "rex-smoke-"));
   const savedPath = process.env.PATH;
   const savedPiBin = process.env.PI_BIN;
-  const runtime: SubagentRuntimeState = { runningSubagents: new Map(), heldDeliveries: [], eventWatchers: new Map() };
+  const runtime: SubagentRuntimeState = { runningSubagents: new Map(), heldDeliveries: [] };
   try {
     writeFileSync(join(root, "pi"), [
       "#!/bin/bash",
@@ -35,8 +35,7 @@ it("runs the Pi launch and resume scripts and delivers both completions", async 
     delete process.env.PI_BIN;
 
     const config = defaultRexAgentsConfig();
-    config.outcomeLedger = false;
-    config.rex.useEventStream = false;
+    config.models.worker = { model: "test/worker", thinking: "high" };
     const closed: string[] = [];
     let blocks = 0;
     const deps = {
@@ -52,6 +51,8 @@ it("runs the Pi launch and resume scripts and delivers both completions", async 
           });
           return { sessionId: "s1", windowId: "w1", blockId: `b${++blocks}`, worktreeSession: false };
         },
+        async inspectBlock() { assert.fail("File completion should bypass Rex inspection"); },
+        async readScreen() { assert.fail("Successful completion should not capture the screen"); },
         async closeBlock(_sessionId: string, blockId: string) {
           closed.push(blockId);
         },
@@ -67,7 +68,9 @@ it("runs the Pi launch and resume scripts and delivers both completions", async 
     } as unknown as ExtensionContext;
     const pi = { getThinkingLevel: () => "low" } as unknown as ExtensionAPI;
 
-    const launched = await launchSubagent(deps, ctx, pi, { name: "smoke", task: "Test launch", tools: "read" });
+    const launched = await launchSubagent(deps, ctx, pi, { name: "smoke", agent: "worker", task: "Test launch", tools: "read" });
+    assert.equal(launched.model, "test/worker");
+    assert.equal(launched.thinking, "high");
     await assertCompletion(launched, "finished smoke");
     assert.equal(readLaunchPolicy(launched.sessionFile).tools, "read,rex_agent_done,rex_agent_ping");
 

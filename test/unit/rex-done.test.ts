@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
+import { consumeExitSidecar } from "../../src/core/completion.ts";
 import childExtension from "../../src/extension/child.ts";
 
 const ENV_KEYS = [
@@ -96,22 +97,13 @@ describe("/rex-done", () => {
         },
       });
 
-      const toolExit = JSON.parse(readFileSync(`${toolSession}.exit`, "utf8")) as {
-        type: string;
-        keepOpen: boolean;
-        summary: string;
-      };
-      const commandExit = JSON.parse(readFileSync(`${commandSession}.exit`, "utf8")) as {
-        type: string;
-        keepOpen: boolean;
-        summary: string;
-      };
-      assert.equal(toolExit.type, "done");
-      assert.equal(commandExit.type, "done");
-      assert.equal(toolExit.keepOpen, false);
-      assert.equal(commandExit.keepOpen, false);
-      assert.equal(toolExit.summary, "from-tool");
-      assert.equal(commandExit.summary, "from-command");
+      assert.deepEqual(consumeExitSidecar(toolSession), {
+        reason: "done", exitCode: 0, keepOpen: false, summary: "from-tool",
+      });
+      assert.deepEqual(consumeExitSidecar(commandSession), {
+        reason: "done", exitCode: 0, keepOpen: false, summary: "from-command",
+      });
+      assert.equal(consumeExitSidecar(commandSession), null);
       assert.equal(notices[0], "Completed and notified parent; shutting down subagent session.");
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -170,7 +162,7 @@ describe("/rex-done", () => {
       });
       assert.equal(notices[0]?.level, "error");
       assert.equal(notices[0]?.text.includes("Cannot complete yet"), true);
-      assert.throws(() => readFileSync(`${session}.exit`, "utf8"));
+      assert.equal(consumeExitSidecar(session), null);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

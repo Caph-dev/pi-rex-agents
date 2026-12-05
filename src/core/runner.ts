@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { RexEventWatcher, type BlockInspection } from "../rex/inspect.ts";
+import type { BlockInspection } from "../rex/client.ts";
 import type { RexSurfaceProvider } from "../rex/surface.ts";
 import { acceptHintText, formatAcceptLine, verifyAcceptInParent, type AcceptResult, type AcceptSpec } from "./accept.ts";
 import {
@@ -11,7 +11,7 @@ import {
   resolveEffectiveSessionMode,
   type AgentDefinition,
 } from "./catalog.ts";
-import { resolvePaneKeepOpen, waitForCompletion } from "./completion.ts";
+import { DEFAULT_POLL_INTERVAL_MS, resolvePaneKeepOpen, waitForCompletion } from "./completion.ts";
 import {
   resolveAgentConfigDir,
   type RexAgentsConfig,
@@ -41,12 +41,7 @@ import {
   type SubagentLifecycle,
 } from "./lifecycle.ts";
 import { buildPiCommand } from "./pi-command.ts";
-import {
-  appendOutcomeLedger,
-  resolveRuntimePlans,
-  type CatalogModelEntry,
-  type RuntimeAttemptPlan,
-} from "./routing.ts";
+import { resolveModelPlan, type CatalogModelEntry, type ResolvedModelPlan } from "./routing.ts";
 import {
   allocateChildSessionFile,
   findLastAssistantMessage,
@@ -115,7 +110,7 @@ export interface RunningSubagent {
   idleReminder: IdleReminderState;
   accept?: AcceptSpec;
   worktree?: ManagedWorktreeRecord;
-  plan: RuntimeAttemptPlan;
+  plan: ResolvedModelPlan;
   lifecycle: SubagentLifecycle;
   abortController: AbortController;
 }
@@ -131,8 +126,6 @@ export interface SubagentRuntimeState {
   heldDeliveries: HeldDelivery[];
   liveApi?: ExtensionAPI;
   liveCtx?: ExtensionContext;
-  config?: RexAgentsConfig;
-  eventWatchers: Map<string, RexEventWatcher>;
   onWidgetChange?: () => void;
   sessionSwitching?: boolean;
 }
@@ -161,7 +154,6 @@ export function getOrCreateRuntimeState(): SubagentRuntimeState {
     state = {
       runningSubagents: new Map<string, RunningSubagent>(),
       heldDeliveries: [],
-      eventWatchers: new Map<string, RexEventWatcher>(),
     };
     g[RUNTIME_SYMBOL] = state;
   }
@@ -194,11 +186,6 @@ export function cleanupRuntimeOnShutdown(
     runtime.sessionSwitching = true;
     return;
   }
-  for (const watcher of runtime.eventWatchers.values()) {
-    watcher.dispose();
-  }
-  runtime.eventWatchers.clear();
-
   for (const child of runtime.runningSubagents.values()) {
     child.lifecycle = markDelivery(child.lifecycle, "suppressed");
     child.abortController.abort();
@@ -244,20 +231,6 @@ export function deliverCustomMessage(
   } catch {
     runtime.heldDeliveries.push({ customType, content, details });
   }
-}
-
-function getOrStartWatcher(
-  runtime: SubagentRuntimeState,
-  surface: RexSurfaceProvider,
-  sessionId: string,
-): RexEventWatcher | undefined {
-  if (!runtime.config?.rex.useEventStream) return undefined;
-  let watcher = runtime.eventWatchers.get(sessionId);
-  if (!watcher) {
-    watcher = new RexEventWatcher(surface.client, sessionId);
-    runtime.eventWatchers.set(sessionId, watcher);
-  }
-  return watcher;
 }
 
 export function resolveRunTarget(
@@ -430,14 +403,13 @@ export async function launchSubagent(
   const effectiveBaseCwd = resolveEffectiveCwd(input.cwd ?? agentDefs?.cwd, parentCwd);
   const acceptSpec = input.accept ?? undefined;
 
-  const [plan] = resolveRuntimePlans({
+  const plan = resolveModelPlan({
     explicitModel: input.model,
     explicitThinking: input.thinking,
     agentName: agentDefs?.name,
     agentModel: agentDefs?.model,
     agentThinking: agentDefs?.thinking,
-    agentTask: agentDefs?.task,
-    modelConfig: deps.config.models,
+    configModels: deps.config.models,
     parentModel: currentParentModelId(ctx),
     parentThinking: pi.getThinkingLevel() as ThinkingLevel,
     authenticatedModels: getAuthenticatedCatalog(ctx),
@@ -479,7 +451,6 @@ export async function launchSubagent(
   const localAgentDir = join(effectiveCwd, ".pi", "agent");
   const sessionFile = allocateChildSessionFile({
     parentSessionDir: existsSync(localAgentDir) ? join(localAgentDir, "sessions") : parentSessionDir,
-    separateChildSessions: deps.config.behavior.separateChildSessions,
     id: runId,
   });
   seedChildSessionFile({
@@ -587,18 +558,14 @@ export async function monitorOrdinaryRun(
   agentDir: string,
 ): Promise<void> {
   const signal = running.abortController.signal;
-  const watcher = getOrStartWatcher(deps.runtime, deps.surface, running.rexSessionId);
 
   try {
     const completion = await waitForCompletion(signal, {
       sessionFile: running.sessionFile,
       sentinelFile: running.sentinelFile,
       activityFile: running.activityFile,
-      blockId: running.blockId,
-      intervalMs: deps.config.supervision.pollIntervalMs,
-      eventWatcher: watcher,
-      inspectBlock: () => deps.surface.inspectBlock(running.rexSessionId, running.blockId),
-      readTerminalTail: () => deps.surface.readScreen(running.rexSessionId, running.blockId, 80),
+      intervalMs: DEFAULT_POLL_INTERVAL_MS,
+      inspectBlock: () => deps.surface.inspectBlock(running.rexSessionId, running.blockId, signal),
       onActivitySnapshot: (snapshot) => {
         running.lifecycle = observeActivity(running.lifecycle, snapshot);
         deps.runtime.onWidgetChange?.();
@@ -606,7 +573,7 @@ export async function monitorOrdinaryRun(
       onBlockInspection: (inspection, observedAt) => {
         const res = observeBlockInspection(running.lifecycle, inspection, observedAt);
         running.lifecycle = res.lifecycle;
-        maybeNotifyStallAndHang(deps, running, res.stallTransition);
+        maybeNotifyStall(deps, running, res.stallTransition);
         deps.runtime.onWidgetChange?.();
       },
       onTick: () => {
@@ -626,7 +593,7 @@ export async function monitorOrdinaryRun(
     let summary = completion.summary || findLastAssistantMessage(running.sessionFile) || "";
     if (!summary && isError) {
       const screen = await deps.surface.readScreen(running.rexSessionId, running.blockId, 120).catch(() => "");
-      summary = screen.replace(/__REX_AGENT_DONE_\d+__/g, "").trim();
+      summary = screen.trim();
     }
 
     const outcome: SubagentResultDetails["outcome"] = wasCancelled
@@ -678,30 +645,6 @@ export async function monitorOrdinaryRun(
     running.lifecycle = markTerminalOutcome(
       running.lifecycle,
       outcome === "cancelled" ? "cancelled" : outcome === "failed" ? "failed" : "completed",
-    );
-
-    appendOutcomeLedger(
-      {
-        ts: new Date().toISOString(),
-        runId: running.id,
-        name: running.name,
-        ...(running.agent ? { agent: running.agent } : {}),
-        model: plan.model,
-        thinking: plan.thinking,
-        source: plan.source,
-        ...(plan.taskCategory ? { taskCategory: plan.taskCategory } : {}),
-        outcome:
-          outcome === "cancelled"
-            ? "cancelled"
-            : outcome === "help-request"
-              ? "help-request"
-              : outcome === "failed"
-                ? "error"
-                : "completed",
-        durationMs,
-        ...(completion.errorMessage ? { errorKind: completion.errorMessage.slice(0, 120) } : {}),
-      },
-      { enabled: deps.config.outcomeLedger, agentDir },
     );
 
     const details: SubagentResultDetails = {
@@ -790,7 +733,7 @@ function maybeRemindInteractiveIdle(deps: RunnerDependencies, running: RunningSu
   );
 }
 
-function maybeNotifyStallAndHang(
+function maybeNotifyStall(
   deps: RunnerDependencies,
   running: RunningSubagent,
   stallTransition: "entered" | "recovered" | null,
@@ -808,17 +751,6 @@ function maybeNotifyStallAndHang(
       REX_STATUS_MESSAGE_TYPE,
       `Subagent "${encodeHostValue(running.name, 80)}" (${running.id}) recovered from stalled state.`,
       { id: running.id, name: running.name, status: "recovered" },
-    );
-  }
-
-  const hangMs = deps.config.supervision.hangWarningMinutes * 60_000;
-  if (!running.interactive && !running.lifecycle.hangAdvisorySent && Date.now() - running.lifecycle.startedAt >= hangMs) {
-    running.lifecycle.hangAdvisorySent = true;
-    deliverCustomMessage(
-      deps.runtime,
-      REX_STATUS_MESSAGE_TYPE,
-      `Subagent "${encodeHostValue(running.name, 80)}" (${running.id}) has been running for over ${deps.config.supervision.hangWarningMinutes} minutes.`,
-      { id: running.id, name: running.name, status: "hang-advisory" },
     );
   }
 }
@@ -1008,7 +940,7 @@ export async function resumeSubagent(
     deps.config.panes,
   );
 
-  const plan: RuntimeAttemptPlan = {
+  const plan: ResolvedModelPlan = {
     model: currentParentModelId(ctx) ?? "default",
     provider: ctx.model?.provider ?? "",
     modelId: ctx.model?.id ?? "default",

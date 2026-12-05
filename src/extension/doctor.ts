@@ -1,6 +1,6 @@
-import { accessSync, constants, existsSync, readFileSync } from "node:fs";
+import { accessSync, constants } from "node:fs";
 import { delimiter, join } from "node:path";
-import { TASK_CATEGORIES, getOutcomeLedgerPath, type TaskCategory } from "../core/config.ts";
+import type { RexAgentsConfig } from "../core/config.ts";
 import { NEXT_STEP_PI_BIN, NEXT_STEP_UNSET_PI_BIN, appendNextStep } from "../core/host-text.ts";
 
 export interface DoctorCheck {
@@ -21,66 +21,34 @@ export function inspectParentPi(env: NodeJS.ProcessEnv = process.env): DoctorChe
     : { ok: false, text: appendNextStep("pi was not found on PATH.", NEXT_STEP_PI_BIN) };
 }
 
-export function inspectCategoryModels(options: {
+export function inspectRoleModels({ configError, models, catalog }: {
   configError: string | null;
-  tasks: Partial<Record<TaskCategory, string[]>>;
+  models: RexAgentsConfig["models"];
   catalog: readonly string[] | null;
 }): DoctorCheck {
-  if (options.configError) {
-    return { ok: true, text: "Category models were not checked because the config file failed." };
-  }
-  if (options.catalog === null) {
-    return { ok: true, text: "No authenticated catalog is available, so category models were not checked." };
-  }
+  if (configError) return { ok: false, text: "Role models were not checked because the config file failed." };
+  const known = new Set(catalog);
   const missing: string[] = [];
-  let configured = 0;
-  const known = new Set(options.catalog);
-  for (const category of TASK_CATEGORIES) {
-    for (const model of options.tasks[category] ?? []) {
-      configured += 1;
-      if (!known.has(model)) {
-        missing.push(`${category} model ${model} is not in the authenticated catalog.`);
-      }
-    }
+  let configured = false;
+  for (const [role, pref] of Object.entries(models)) {
+    const model = typeof pref === "string" ? pref : pref.model;
+    if (!model) continue;
+    configured = true;
+    if (!known.has(model)) missing.push(`${role} model ${model} is not in the authenticated catalog.`);
   }
-  if (configured === 0) return { ok: true, text: "No category models are configured." };
-  if (missing.length === 0) {
-    return { ok: true, text: "Configured category models are in the authenticated catalog." };
-  }
-  return { ok: false, text: missing.join("\n") };
+  if (!configured) return { ok: true, text: "No role models are configured." };
+  if (catalog === null) return { ok: false, text: "The authenticated model catalog is unavailable." };
+  if (missing.length) return { ok: false, text: missing.join("\n") };
+  return { ok: true, text: "Configured role models are in the authenticated catalog." };
 }
 
-export function readOutcomeLedgerTail(agentDir: string, limit = 5): string[] | null {
-  const ledgerPath = getOutcomeLedgerPath(agentDir);
-  try {
-    if (!existsSync(ledgerPath)) return null;
-    const lines = readFileSync(ledgerPath, "utf8")
-      .split(/\r?\n/)
-      .filter((line) => line.length > 0);
-    return lines.slice(-limit);
-  } catch {
-    return ["Outcome ledger could not be read."];
-  }
-}
-
-export function formatRexDoctorReport(input: {
-  rexBlockSet: boolean;
+export function formatRexDoctorReport({ rexStatusText, piText, configError, modelText }: {
+  rexStatusText: string;
   piText: string;
   configError: string | null;
   modelText: string;
-  ledgerLines: readonly string[] | null;
 }): string {
-  const lines = [
-    input.rexBlockSet ? "REX_BLOCK is set." : "REX_BLOCK is unset.",
-    input.piText,
-    input.configError ?? "Config parsed.",
-    input.modelText,
-  ];
-  if (input.ledgerLines) {
-    lines.push(input.ledgerLines.length === 0 ? "Outcome ledger is empty." : "Outcome ledger:");
-    lines.push(...input.ledgerLines);
-  }
-  return lines.join("\n");
+  return [rexStatusText, piText, configError ?? "Config parsed.", modelText].join("\n");
 }
 
 function resolveExecutable(requested: string, pathEnv: string): string | null {

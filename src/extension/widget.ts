@@ -74,7 +74,7 @@ function formatRowStatus(run: RunningSubagent, now: number): { text: string; col
   const label = proj.detail ? `${proj.label} · ${oneLine(proj.detail)}` : proj.label;
   const full = `${label} ${dur}`;
 
-  if (proj.label === "blocked" || proj.label === "interrupted" || proj.label === "waiting for you") {
+  if (proj.label === "interrupted" || proj.label === "waiting for you") {
     return { text: full, color: "warning" };
   }
   if (proj.label === "stalled" || proj.label === "cancel unconfirmed") {

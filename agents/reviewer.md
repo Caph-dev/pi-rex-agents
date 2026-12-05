@@ -1,7 +1,6 @@
 ---
 name: reviewer
 description: Independent code reviewer — checks diffs for bugs, edge cases, security issues, and test gaps.
-task: review
 thinking: high
 tools: read, grep, find, ls, bash
 spawning: false
