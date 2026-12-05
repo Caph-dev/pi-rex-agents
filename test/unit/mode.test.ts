@@ -11,6 +11,7 @@ import {
   INTERACTIVE_FINISH_LINE,
   INTERACTIVE_IDLE_REMINDER_MS,
   interactiveIdleReminder,
+  modeBehavior,
   resolveAgentMode,
   stepIdleReminder,
 } from "../../src/core/mode.ts";
@@ -29,8 +30,9 @@ describe("agent mode", () => {
     assert.equal(resolveAgentMode({}), "task");
     assert.equal(resolveAgentMode({ mode: "task" }), "task");
     assert.equal(resolveAgentMode({ mode: "interactive" }), "interactive");
-    assert.equal(resolveAgentMode({ mode: "specialist" }), "specialist");
-    assert.throws(() => resolveAgentMode({ mode: "forever" }), /Invalid mode "forever"/);
+    assert.deepEqual(modeBehavior("task"), { autoExit: true, interactive: false });
+    assert.deepEqual(modeBehavior("interactive"), { autoExit: false, interactive: true });
+    assert.throws(() => resolveAgentMode({ mode: "forever" }), /Invalid mode "forever". Expected task or interactive/);
   });
 
   it("launches planner as interactive and a launch without mode as task", async () => {
@@ -86,14 +88,13 @@ describe("agent mode", () => {
     );
     assert.match(preambles[0] ?? "", /export PI_REX_AGENT_MODE=interactive/);
     assert.equal((preambles[0] ?? "").includes("PI_REX_AGENT_AUTO_EXIT"), false);
-    assert.equal((preambles[0] ?? "").includes("PI_REX_AGENT_PERSISTENT"), false);
 
     await assert.rejects(
       () => launch("2", { name: "plan", task: "design", agent: "planner", mode: "task" }, undefined, undefined, ctx),
       /stop before monitor/,
     );
     assert.match(preambles[1] ?? "", /export PI_REX_AGENT_MODE=task/);
-    assert.match(preambles[1] ?? "", /export PI_REX_AGENT_AUTO_EXIT=1/);
+    assert.equal((preambles[1] ?? "").includes("PI_REX_AGENT_AUTO_EXIT"), false);
 
     await assert.rejects(
       () => launch("3", { name: "scout", task: "look", agent: "scout" }, undefined, undefined, ctx),
@@ -102,32 +103,10 @@ describe("agent mode", () => {
     assert.match(preambles[2] ?? "", /export PI_REX_AGENT_MODE=task/);
 
     await assert.rejects(
-      () =>
-        launch(
-          "4",
-          { name: "job", task: "do", persistent: true, interactive: true },
-          undefined,
-          undefined,
-          ctx,
-        ),
-      /stop before monitor/,
-    );
-    assert.match(preambles[3] ?? "", /export PI_REX_AGENT_MODE=task/);
-    assert.equal((preambles[3] ?? "").includes("PI_REX_AGENT_PERSISTENT"), false);
-
-    await assert.rejects(
-      () => launch("5", { name: "spec", task: "stay", mode: "specialist" }, undefined, undefined, ctx),
-      /stop before monitor/,
-    );
-    assert.match(preambles[4] ?? "", /export PI_REX_AGENT_MODE=specialist/);
-    assert.match(preambles[4] ?? "", /export PI_REX_AGENT_PERSISTENT=1/);
-    assert.equal((preambles[4] ?? "").includes("PI_REX_AGENT_AUTO_EXIT"), false);
-
-    await assert.rejects(
-      () => launch("6", { name: "bad", task: "do", mode: "forever" }, undefined, undefined, ctx),
+      () => launch("4", { name: "bad", task: "do", mode: "forever" }, undefined, undefined, ctx),
       /Invalid mode "forever"/,
     );
-    assert.equal(preambles.length, 5);
+    assert.equal(preambles.length, 3);
   });
 
   it("reminds once per idle stretch and waits for the child to be active again", () => {
@@ -167,8 +146,6 @@ type LaunchExecute = (
     task: string;
     agent?: string;
     mode?: string;
-    persistent?: boolean;
-    interactive?: boolean;
   },
   signal: undefined,
   onUpdate: undefined,

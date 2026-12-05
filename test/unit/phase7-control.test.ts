@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -62,17 +62,7 @@ describe("phase 7 child control", () => {
       keepOpen: false,
     });
     runtime.runningSubagents.set(failed.id, failed);
-    await monitorOrdinaryRun(
-      deps,
-      failed,
-      null,
-      "pi",
-      async (ctx) => {
-        const screen = await ctx.readScreen(120);
-        return { summary: screen.replace(/__REX_AGENT_DONE_\d+__/g, "").trim() };
-      },
-      tempDir,
-    );
+    await monitorOrdinaryRun(deps, failed, tempDir);
 
     const failedDelivery = runtime.heldDeliveries.at(-1);
     assert.equal(failedDelivery?.customType, REX_RESULT_MESSAGE_TYPE);
@@ -92,7 +82,7 @@ describe("phase 7 child control", () => {
       keepOpen: false,
     });
     runtime.runningSubagents.set(succeeded.id, succeeded);
-    await monitorOrdinaryRun(deps, succeeded, null, "pi", async () => ({ summary: "PONG" }), tempDir);
+    await monitorOrdinaryRun(deps, succeeded, tempDir);
     const successDelivery = runtime.heldDeliveries.at(-1);
     const successDetails = successDelivery?.details as SubagentResultDetails;
     assert.equal(successDetails.outcome, "completed");
@@ -103,7 +93,7 @@ describe("phase 7 child control", () => {
     stayed.closeOnDone = false;
     writeExitSidecarAtomic(stayed.sessionFile, { type: "done", summary: "plan", keepOpen: true });
     runtime.runningSubagents.set(stayed.id, stayed);
-    await monitorOrdinaryRun(deps, stayed, null, "pi", async () => ({ summary: "plan" }), tempDir);
+    await monitorOrdinaryRun(deps, stayed, tempDir);
     const stayedDetails = runtime.heldDeliveries.at(-1)?.details as SubagentResultDetails;
     assert.equal(stayedDetails.keepOpen, true);
     assert.deepEqual(closed, [succeeded.blockId]);
@@ -148,6 +138,50 @@ describe("phase 7 child control", () => {
     assert.equal(stopped.status, "stopped");
     assert.equal(stopped.name, "reviewer");
     assert.deepEqual(calls, ["escape", "close"]);
+  });
+
+  it("confirms worktree cancellation when the command block reports an exit", async () => {
+    const runtime = emptyRuntime();
+    const run = makeRun(tempDir, "worktree", "worker");
+    run.worktree = {
+      id: run.id,
+      name: run.name,
+      branch: "feat/test",
+      baseSha: "base",
+      path: tempDir,
+      sourceCwd: tempDir,
+      principalCheckout: tempDir,
+      createdAt: new Date().toISOString(),
+      status: "active",
+    };
+    runtime.runningSubagents.set(run.id, run);
+    const calls: string[] = [];
+    const deps = {
+      runtime,
+      config: defaultRexAgentsConfig(),
+      childEntryPath: join(tempDir, "child.ts"),
+      surface: {
+        async sendEscape() { calls.push("escape"); },
+        async sendText(_sessionId: string, _blockId: string, text: string) { calls.push(text); },
+        async inspectBlock() {
+          calls.push("inspect");
+          const ended = calls.filter((call) => call === "inspect").length > 1;
+          return {
+            kind: "present" as const,
+            observedAt: Date.now(),
+            alive: !ended,
+            ended,
+            agentStatus: "unknown" as const,
+            foregroundPid: 123,
+            childPid: 123,
+          };
+        },
+      } as unknown as RexSurfaceProvider,
+    };
+
+    const result = await stopSubagent(deps, { id: run.id, scope: "run" });
+    assert.equal(result.status, "stopped");
+    assert.deepEqual(calls, ["escape", "\u0003", "inspect", "inspect"]);
   });
 
   it("rex_agent_stop requires scope turn or run", async () => {
@@ -266,21 +300,13 @@ describe("phase 7 child control", () => {
     }
   });
 
-  it("copies a worktree resume command as pi --session and the session uuid", () => {
-    const sessionFile = join(tempDir, "wt.jsonl");
-    const id = "12345678-1234-1234-1234-123456789abc";
-    writeFileSync(sessionFile, `${JSON.stringify({ type: "session", id })}\n`);
-    const command = childResumeCommand(
-      { sessionFile, worktree: { branch: "feat/readme" } },
-      join(tempDir, "child.ts"),
+  it("copies a resume command with the session file and child extension", () => {
+    const sessionFile = join(tempDir, "worktree child.jsonl");
+    const childEntryPath = join(tempDir, "child extension.ts");
+    assert.equal(
+      childResumeCommand({ sessionFile }, childEntryPath),
+      `pi --session '${sessionFile}' -e '${childEntryPath}'`,
     );
-    assert.equal(command, `pi --session ${id}`);
-    const unread = childResumeCommand(
-      { sessionFile: join(tempDir, "missing.jsonl"), worktree: { branch: "feat/readme" } },
-      join(tempDir, "child.ts"),
-    );
-    assert.equal(unread.includes("-e"), false);
-    assert.match(unread, /^pi --session /);
   });
 
   it("a non-git worktree error ends with a next step", async () => {
@@ -346,29 +372,17 @@ function makeRun(root: string, id: string, name: string): RunningSubagent {
   return {
     id,
     name,
-    task: "ping",
-    cli: "pi",
-    supportsTurnInterrupt: true,
     rexSessionId: `session-${id}`,
-    windowId: `window-${id}`,
     blockId: `block-${id}`,
-    worktreeSession: false,
     cwd: root,
     sessionFile: join(root, `${id}.jsonl`),
-    artifactDir: root,
     sentinelFile: join(root, `${id}.done`),
     mode: "task",
     interactive: false,
-    autoExit: true,
     closeOnDone: true,
-    persistent: false,
     idleReminder: INITIAL_IDLE_REMINDER,
-    notify: false,
-    plans: [{ model: "p/m", provider: "p", modelId: "m", thinking: "low", source: "parent" }],
-    planIndex: 0,
-    attemptedModels: ["p/m"],
+    plan: { model: "p/m", provider: "p", modelId: "m", thinking: "low", source: "parent" },
     lifecycle: createLifecycle(1_000),
     abortController: new AbortController(),
-    launchOptionsSnapshot: { name, task: "ping" },
   };
 }

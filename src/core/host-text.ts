@@ -1,7 +1,5 @@
 export const REPORT_DELIMITER = /<(\/?rex_agent_report)/gi;
-const REPORT_DELIMITER_TEST = /<\/?rex_agent_report/i;
 const UNSAFE_HOST_CHAR = /[\p{Cc}\u2028\u2029\p{Bidi_Control}]/gu;
-const UNSAFE_HOST_CHAR_TEST = /[\p{Cc}\u2028\u2029\p{Bidi_Control}]/u;
 const SHELL_SAFE_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
 
 export const HOST_VALUE_CHARS = 200;
@@ -63,14 +61,6 @@ export function sanitizeReportBody(body: string, maxChars: number = HOST_RESULT_
   if (neutralized.length <= maxChars) return neutralized;
   const omitted = neutralized.length - maxChars;
   return `${neutralized.slice(0, maxChars)}\n\n[... truncated ${omitted} characters; full transcript remains in child session ...]`;
-}
-
-export function shellArgument(value: string): string | undefined {
-  if (SHELL_SAFE_WORD.test(value)) return value;
-  if (!value || UNSAFE_HOST_CHAR_TEST.test(value) || REPORT_DELIMITER_TEST.test(value)) {
-    return undefined;
-  }
-  return shellQuote(value);
 }
 
 export function slugifyName(value: string, fallback = "agent"): string {

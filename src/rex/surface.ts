@@ -85,7 +85,7 @@ export function writeChildLaunchScript(input: {
   mkdirSync(dirname(input.scriptPath), { recursive: true });
   const lines = [
     "#!/bin/bash",
-    'for rex_key in ${!PI_REX_AGENT_@} ${!PI_SUBAGENT_@} ${!HERDR_@}; do unset "$rex_key"; done',
+    'for rex_key in ${!PI_REX_AGENT_@}; do unset "$rex_key"; done',
     "unset PI_DENY_TOOLS",
   ];
   if (input.unsetOsc7577) {
@@ -110,16 +110,13 @@ function collectWindowLiveBlocks(view: RexSessionView, windowId: string): string
 export class RexSurfaceProvider {
   readonly client: RexClient;
   allowOutsideRex: boolean;
-  resumeWorktrees: boolean;
 
   constructor(options?: {
     client?: RexClient;
     allowOutsideRex?: boolean;
-    resumeWorktrees?: boolean;
   }) {
     this.client = options?.client ?? new RexClient();
     this.allowOutsideRex = options?.allowOutsideRex ?? false;
-    this.resumeWorktrees = options?.resumeWorktrees ?? true;
   }
 
   async resolveContext(signal?: AbortSignal): Promise<SurfaceContext> {
@@ -188,7 +185,7 @@ export class RexSurfaceProvider {
       scriptPath: options.scriptPath,
       scriptPreamble: options.scriptPreamble,
       command: options.command,
-      unsetOsc7577: !(worktreeSession && this.resumeWorktrees),
+      unsetOsc7577: !worktreeSession,
     });
 
     if (worktreeSession) {
@@ -243,16 +240,7 @@ export class RexSurfaceProvider {
         initial_windows: [
           {
             window_label: options.name.slice(0, 128),
-            layout: {
-              block: {
-                flavor: TERMINAL_FLAVOR,
-                label: options.name.slice(0, 128),
-                options: {
-                  cwd: options.cwd,
-                  initial_input: `bash ${shellQuote(options.scriptPath)}\n`,
-                },
-              },
-            },
+            layout: this.blockNode(options),
           },
         ],
       },

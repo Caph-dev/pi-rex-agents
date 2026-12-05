@@ -129,7 +129,7 @@ describe("RexSurfaceProvider placement, launch & control", () => {
     assert.ok(calls.some((c) => c.args.includes("session.new_split")));
   });
 
-  it("creates dedicated Rex session for worktree launches and keeps OSC7577_TOKEN when configured", async () => {
+  it("creates a dedicated worktree session with the standard command block and keeps OSC7577_TOKEN", async () => {
     let createdPayload: Record<string, unknown> | undefined;
     const { client } = createFakeRex((args, stdin) => {
       if (args[0] === "api" && args[1] === "call" && args[2] === "session.create") {
@@ -144,7 +144,7 @@ describe("RexSurfaceProvider placement, launch & control", () => {
       return { stdout: "{}" };
     });
 
-    const surface = new RexSurfaceProvider({ client, resumeWorktrees: true });
+    const surface = new RexSurfaceProvider({ client });
     const scriptPath = join(tempDir, "wt.sh");
     const res = await surface.launchSurface(
       {
@@ -162,6 +162,16 @@ describe("RexSurfaceProvider placement, launch & control", () => {
     assert.equal(res.sessionId, "session:wt-1");
     assert.equal(res.worktreeSession, true);
     assert.equal(createdPayload?.label, "repo-feat");
+    assert.deepEqual(createdPayload?.initial_windows, [{
+      window_label: "wt-feat",
+      layout: {
+        block: {
+          flavor: "com.superlogical.terminal.shell",
+          label: "wt-feat",
+          options: { cwd: tempDir, command: ["/bin/bash", scriptPath], exit: { on_completion: false } },
+        },
+      },
+    }]);
     const script = readFileSync(scriptPath, "utf8");
     assert.ok(!script.includes("unset OSC7577_TOKEN"));
   });

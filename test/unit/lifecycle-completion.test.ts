@@ -69,7 +69,7 @@ describe("Lifecycle projection, stall detection & completion watcher", () => {
     assert.equal(projectLifecycle(res.lifecycle, 15_000).label, "active");
   });
 
-  it("records cancel intent immediately and blocks fallback semantics", () => {
+  it("records cancel intent immediately", () => {
     let lc = createLifecycle(1_000);
     lc = markCancelRequested(lc, 2_000);
     assert.equal(projectLifecycle(lc, 2_500).label, "cancelling…");

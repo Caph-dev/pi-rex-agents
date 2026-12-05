@@ -70,15 +70,6 @@ export function buildWidgetFooterLine(
 
 function formatRowStatus(run: RunningSubagent, now: number): { text: string; color: "accent" | "warning" | "error" | "muted" | "dim" } {
   const proj = projectLifecycle(run.lifecycle, now);
-  if (run.persistent && run.persistentState?.status === "idle") {
-    return {
-      text: `idle (${run.persistentState.completedTasks} done)`,
-      color: "muted",
-    };
-  }
-  if (run.persistent && run.persistentState?.status === "stop-pending") {
-    return { text: "stopping…", color: "warning" };
-  }
   const dur = formatShortDuration(proj.stateDurationMs);
   const label = proj.detail ? `${proj.label} · ${oneLine(proj.detail)}` : proj.label;
   const full = `${label} ${dur}`;
@@ -107,9 +98,7 @@ export function renderSubagentWidgetLines(
   let openCount = 0;
   for (const run of subagents) {
     const proj = projectLifecycle(run.lifecycle, now);
-    if (run.persistent && run.persistentState?.status === "idle") {
-      openCount += 1;
-    } else if (proj.isActive) {
+    if (proj.isActive) {
       activeCount += 1;
     } else {
       openCount += 1;
@@ -123,7 +112,7 @@ export function renderSubagentWidgetLines(
   for (const run of subagents) {
     const proj = projectLifecycle(run.lifecycle, now);
     const clock = formatElapsedDuration(proj.elapsedMs);
-    const tag = run.agent ? ` (${run.agent})` : run.persistent ? " (specialist)" : "";
+    const tag = run.agent ? ` (${run.agent})` : "";
     const status = formatRowStatus(run, now);
 
     const statusPlain = truncateToWidth(status.text, Math.max(8, Math.floor(innerWidth * 0.45)), "…");

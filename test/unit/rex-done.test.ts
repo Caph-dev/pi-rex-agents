@@ -8,8 +8,6 @@ import childExtension from "../../src/extension/child.ts";
 const ENV_KEYS = [
   "PI_REX_AGENT_ID",
   "PI_REX_AGENT_SESSION",
-  "PI_REX_AGENT_AUTO_EXIT",
-  "PI_REX_AGENT_PERSISTENT",
   "PI_REX_AGENT_ACCEPT_CMD",
   "PI_REX_AGENT_MODE",
   "PI_REX_AGENT_CLOSE_ON_DONE",
@@ -44,9 +42,6 @@ describe("/rex-done", () => {
       setEnv({
         PI_REX_AGENT_ID: "child-1",
         PI_REX_AGENT_SESSION: toolSession,
-        PI_REX_AGENT_AUTO_EXIT: undefined,
-        PI_REX_AGENT_PERSISTENT: undefined,
-        PI_REX_AGENT_ACCEPT_CMD: undefined,
         PI_REX_AGENT_MODE: "interactive",
         PI_REX_AGENT_CLOSE_ON_DONE: "1",
       });
@@ -132,8 +127,6 @@ describe("/rex-done", () => {
         PI_REX_AGENT_SESSION: session,
         PI_REX_AGENT_ACCEPT_CMD: "false",
         PI_REX_AGENT_MODE: "interactive",
-        PI_REX_AGENT_AUTO_EXIT: undefined,
-        PI_REX_AGENT_PERSISTENT: undefined,
         PI_REX_AGENT_CLOSE_ON_DONE: "1",
       });
       const tools = new Map<string, { execute: (...args: unknown[]) => Promise<{ content: Array<{ text: string }>; isError?: boolean }> }>();

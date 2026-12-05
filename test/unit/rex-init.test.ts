@@ -26,7 +26,7 @@ function seedHerdr(agentDir: string, body: unknown): void {
   writeFileSync(join(dir, "config.json"), JSON.stringify(body));
 }
 
-function harness(agentDir: string) {
+function createInitUi(agentDir: string) {
   const prompts: Prompt[] = [];
   const notices: string[] = [];
   const answers: Array<string | undefined> = [];
@@ -113,7 +113,7 @@ describe("/rex-init", { concurrency: false }, () => {
   it("cancel leaves the config file and the active tool list unchanged", async () => {
     const path = seedConfig(agentDir, '{"customUserFlag":"keep-me"}\n');
     const before = readFileSync(path, "utf8");
-    const ui = harness(agentDir);
+    const ui = createInitUi(agentDir);
     ui.answers.push("Cancel");
     await ui.run("prefer claude for review", MODELS);
 
@@ -137,7 +137,7 @@ describe("/rex-init", { concurrency: false }, () => {
     });
     const path = seedConfig(agentDir, '{"customUserFlag":"keep-me"}\n');
     const before = readFileSync(path, "utf8");
-    const ui = harness(agentDir);
+    const ui = createInitUi(agentDir);
     ui.answers.push("Cancel (keep unchanged)");
     await ui.run("prefer claude for review", [
       { provider: "deepseek", id: "deepseek-v4-pro" },
@@ -152,7 +152,7 @@ describe("/rex-init", { concurrency: false }, () => {
   });
 
   it("reports scout and worker models after a write", async () => {
-    const ui = harness(agentDir);
+    const ui = createInitUi(agentDir);
     ui.answers.push(
       "acme/plain",
       "acme/other",
@@ -182,7 +182,7 @@ describe("/rex-init", { concurrency: false }, () => {
   });
 
   it("enables rex_agent_write_models only when the user lets the model draft", async () => {
-    const ui = harness(agentDir);
+    const ui = createInitUi(agentDir);
     ui.answers.push("Let the model draft");
     await ui.run("", MODELS);
 
@@ -192,7 +192,7 @@ describe("/rex-init", { concurrency: false }, () => {
   });
 
   it("category cancel writes nothing and leaves the tool list unchanged", async () => {
-    const ui = harness(agentDir);
+    const ui = createInitUi(agentDir);
     ui.answers.push("acme/plain", "Cancel");
     await ui.run("", MODELS);
 
@@ -207,7 +207,7 @@ describe("/rex-init", { concurrency: false }, () => {
         tasksThinking: { coding: "high" },
       },
     });
-    const ui = harness(agentDir);
+    const ui = createInitUi(agentDir);
     ui.answers.push("Cancel");
     await ui.run("--draft prefer claude", MODELS);
 
@@ -219,7 +219,7 @@ describe("/rex-init", { concurrency: false }, () => {
   });
 
   it("does not enable the write tool when no model is authenticated", async () => {
-    const ui = harness(agentDir);
+    const ui = createInitUi(agentDir);
     await ui.run("", []);
 
     assert.equal(ui.prompts.length, 0);
@@ -245,7 +245,7 @@ describe("/rex-init", { concurrency: false }, () => {
         },
       },
     });
-    const ui = harness(agentDir);
+    const ui = createInitUi(agentDir);
     ui.answers.push("Approve & Write rex-agents/config.json");
     await ui.run("", MODELS);
 
@@ -254,16 +254,5 @@ describe("/rex-init", { concurrency: false }, () => {
     assert.match(notice, /scout → acme\/plain \(authenticated\)/);
     assert.match(notice, /worker → missing\/model \(not authenticated\)/);
     assert.deepEqual(ui.active(), ["rex_agent"]);
-  });
-
-  it("prints resume rules without writing config or enabling the tool", async () => {
-    const ui = harness(agentDir);
-    await ui.run("--resume-rules", []);
-
-    assert.equal(ui.prompts.length, 0);
-    assert.match(ui.notices.join("\n"), /~\/\.config\/rex\/init\.lua/);
-    assert.match(ui.notices.join("\n"), /rex\.set/);
-    assert.deepEqual(ui.active(), ["rex_agent"]);
-    assert.equal(existsSync(getRexAgentsConfigPath(agentDir)), false);
   });
 });

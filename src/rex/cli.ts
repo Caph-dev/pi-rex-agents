@@ -450,34 +450,6 @@ export class RexClient {
     await this.executor.exec(cliArgs, options);
   }
 
-  async setBlockLabel(
-    sessionId: string,
-    blockId: string,
-    label: string,
-    options?: RexExecOptions,
-  ): Promise<void> {
-    await this.apiCall(
-      sessionId,
-      "session.set_block_label",
-      { block_id: blockId, label: label.slice(0, 128) },
-      options,
-    );
-  }
-
-  async setWindowLabel(
-    sessionId: string,
-    windowId: string,
-    label: string,
-    options?: RexExecOptions,
-  ): Promise<void> {
-    await this.apiCall(
-      sessionId,
-      "session.set_window_label",
-      { window_id: windowId, label: label.slice(0, 128) },
-      options,
-    );
-  }
-
   async focusBlock(
     sessionId: string,
     blockId: string,

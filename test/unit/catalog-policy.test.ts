@@ -17,7 +17,7 @@ import {
   writeLaunchPolicy,
 } from "../../src/core/session.ts";
 
-describe("Catalog precedence, legacy alias mapping & session launch policy", () => {
+describe("Catalog precedence, deny-tools & session launch policy", () => {
   let rootDir: string;
   let projectDir: string;
   let agentDir: string;
@@ -109,19 +109,12 @@ describe("Catalog precedence, legacy alias mapping & session launch policy", () 
     );
   });
 
-  it("maps spawning:false and legacy subagent* deny-tools aliases to rex_agent* names", () => {
+  it("denies orchestration tools for spawning:false and trims explicit tool names", () => {
     const deniedAll = resolveDenyTools({ spawning: false });
-    for (const tool of PARENT_ORCHESTRATION_TOOLS) {
-      assert.equal(deniedAll.has(tool), true);
-    }
+    assert.deepEqual([...deniedAll], PARENT_ORCHESTRATION_TOOLS);
 
-    const deniedAliases = resolveDenyTools({
-      denyTools: "subagent, subagent_resume, worktree_remove, custom_tool",
-    });
-    assert.equal(deniedAliases.has("rex_agent"), true);
-    assert.equal(deniedAliases.has("rex_agent_resume"), true);
-    assert.equal(deniedAliases.has("rex_worktree_remove"), true);
-    assert.equal(deniedAliases.has("custom_tool"), true);
+    const denied = resolveDenyTools({ denyTools: " subagent, rex_worktree_remove, , custom_tool " });
+    assert.deepEqual([...denied], ["subagent", "rex_worktree_remove", "custom_tool"]);
   });
 
   it("round-trips launch policy sidecar and fails closed when missing or corrupted", () => {

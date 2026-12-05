@@ -15,7 +15,6 @@ import {
   type TaskCategory,
 } from "../../src/core/config.ts";
 import { appendOutcomeLedger, resolveRuntimePlans } from "../../src/core/routing.ts";
-import { buildRexPlanPrompt } from "../../src/extension/plan-prompt.ts";
 
 describe("Config loading, herdr import & task model routing", () => {
   let agentDir: string;
@@ -78,89 +77,50 @@ describe("Config loading, herdr import & task model routing", () => {
     assert.equal(imported.panes?.maxPerTab, 4);
   });
 
-  it("expands task:<category>, fallback lists, worktree single-candidate enforcement & thinking clamping", () => {
+  it("selects one category model and clamps thinking for non-reasoning models", () => {
     const cfg = loadRexAgentsConfig({ agentDir }).config;
     cfg.models.tasks.review = ["provA/non-reasoning", "provB/claude-opus"];
     cfg.models.tasksThinking.review = "high";
+    const options = { explicitModel: "TASK:review", modelConfig: cfg.models, parentThinking: "medium" } as const;
+    const authenticatedModels = [
+      { provider: "provA", id: "non-reasoning", fullId: "provA/non-reasoning", reasoning: false },
+      { provider: "provB", id: "claude-opus", fullId: "provB/claude-opus", reasoning: true },
+    ];
+    const plans = resolveRuntimePlans({ ...options, authenticatedModels });
+    assert.equal(plans.length, 1);
+    assert.equal(plans[0].model, "provA/non-reasoning");
+    assert.equal(plans[0].thinking, "off");
 
-    const plans = resolveRuntimePlans({
-      explicitModel: "TASK:review",
-      modelConfig: cfg.models,
-      parentThinking: "medium",
-      authenticatedModels: [
-        { provider: "provA", id: "non-reasoning", fullId: "provA/non-reasoning", reasoning: false },
-        { provider: "provB", id: "claude-opus", fullId: "provB/claude-opus", reasoning: true },
-      ],
-    });
-
-    assert.equal(plans.length, 2);
-    assert.equal(plans[0].thinking, "off"); // clamped for non-reasoning model
-    assert.equal(plans[1].thinking, "high");
-
-    const wtPlans = resolveRuntimePlans({
-      explicitModel: "task:review",
-      modelConfig: cfg.models,
-      parentThinking: "medium",
-      isWorktree: true,
-    });
-    assert.equal(wtPlans.length, 1);
-
+    const [available] = resolveRuntimePlans({ ...options, authenticatedModels: authenticatedModels.slice(1) });
+    assert.equal(available.model, "provB/claude-opus");
+    assert.equal(available.thinking, "high");
     assert.throws(
-      () =>
-        resolveRuntimePlans({
-          explicitModel: "a/b, c/d",
-          modelConfig: cfg.models,
-          parentThinking: "medium",
-          isWorktree: true,
-        }),
-      /Fallback model lists cannot be used with managed worktree/,
+      () => resolveRuntimePlans({ ...options, explicitModel: "a/b, c/d" }),
+      /Expected a single model or task category/,
     );
   });
 
-  it("selects one recon model for scout, the plan launch, and rex_agent", () => {
+  it("routes the bundled scout to its recon model", () => {
     const scout = loadAgentDefinition("scout", { cwd: agentDir, agentDir });
     assert.ok(scout);
     assert.equal(scout.task, "recon");
     assert.equal(scout.model, undefined);
 
-    const prompt = buildRexPlanPrompt("map the loader");
-    const reconLine = prompt.split("\n").find((line) => line.includes("**Recon**"));
-    assert.ok(reconLine);
-    assert.equal(reconLine.includes("agent: 'scout'"), true);
-    const writtenModel = reconLine.match(/model:\s*['"]([^'"]+)['"]/);
-    assert.equal(writtenModel, null);
-
-    const modelConfig: ModelConfig = {
-      agents: {},
-      tasks: { recon: ["prov/recon-model"] },
-      tasksThinking: { recon: "minimal" },
-    };
-    const surfaces = [
-      { name: "/rex-agent scout", explicitModel: undefined as string | undefined },
-      { name: "/rex-plan recon", explicitModel: writtenModel?.[1] },
-      { name: "rex_agent scout", explicitModel: undefined as string | undefined },
-    ];
-    const selected = surfaces.map((surface) => {
-      const plans = resolveRuntimePlans({
-        explicitModel: surface.explicitModel,
-        agentName: scout.name,
-        agentModel: scout.model,
-        agentThinking: scout.thinking,
-        agentTask: scout.task,
-        modelConfig,
-        parentModel: "parent/other",
-        parentThinking: "high",
-      });
-      return { name: surface.name, model: plans[0]?.model, thinking: plans[0]?.thinking };
+    const [plan] = resolveRuntimePlans({
+      agentName: scout.name,
+      agentModel: scout.model,
+      agentThinking: scout.thinking,
+      agentTask: scout.task,
+      modelConfig: {
+        agents: {},
+        tasks: { recon: ["prov/recon-model"] },
+        tasksThinking: { recon: "minimal" },
+      },
+      parentModel: "parent/other",
+      parentThinking: "high",
     });
-    assert.deepEqual(
-      selected.map((item) => item.model),
-      ["prov/recon-model", "prov/recon-model", "prov/recon-model"],
-    );
-    assert.deepEqual(
-      selected.map((item) => item.thinking),
-      ["minimal", "minimal", "minimal"],
-    );
+    assert.equal(plan.model, "prov/recon-model");
+    assert.equal(plan.thinking, "minimal");
   });
 
   it("does not treat task:recon as a literal model id", () => {

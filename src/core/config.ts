@@ -15,8 +15,6 @@ export interface StatusConfig {
 
 export interface RexSettingsConfig {
   allowOutsideRex: boolean;
-  oscStatus: boolean;
-  resumeWorktrees: boolean;
   useEventStream: boolean;
 }
 
@@ -57,12 +55,6 @@ export interface ModelConfig {
   };
 }
 
-export interface PersistentConfig {
-  maxAgents: number;
-  maxNotices: number;
-  noticeMinIntervalMs: number;
-}
-
 export interface SpawningConfig {
   maxDepth: number;
 }
@@ -82,7 +74,6 @@ export interface RexAgentsConfig {
   panes: PaneConfig;
   behavior: BehaviorConfig;
   models: ModelConfig;
-  persistent: PersistentConfig;
   spawning: SpawningConfig;
   supervision: SupervisionConfig;
   guidelines: GuidelinesConfig;
@@ -107,8 +98,6 @@ const CONFIG_FIELDS: FieldNode = {
   status: { enabled: "leaf" },
   rex: {
     allowOutsideRex: "leaf",
-    oscStatus: "leaf",
-    resumeWorktrees: "leaf",
     useEventStream: "leaf",
   },
   panes: { mode: "leaf", direction: "leaf", maxPerTab: "leaf" },
@@ -120,7 +109,6 @@ const CONFIG_FIELDS: FieldNode = {
     tasksThinking: TASK_FIELDS,
     tasksMeta: { generatedAt: "leaf", method: "leaf" },
   },
-  persistent: { maxAgents: "leaf", maxNotices: "leaf", noticeMinIntervalMs: "leaf" },
   spawning: { maxDepth: "leaf" },
   supervision: { pollIntervalMs: "leaf", hangWarningMinutes: "leaf" },
   guidelines: { launchRoster: "leaf" },
@@ -276,8 +264,6 @@ export function defaultRexAgentsConfig(): RexAgentsConfig {
     status: { enabled: true },
     rex: {
       allowOutsideRex: false,
-      oscStatus: true,
-      resumeWorktrees: true,
       useEventStream: true,
     },
     panes: {
@@ -293,11 +279,6 @@ export function defaultRexAgentsConfig(): RexAgentsConfig {
       agents: {},
       tasks: {},
       tasksThinking: {},
-    },
-    persistent: {
-      maxAgents: 3,
-      maxNotices: 50,
-      noticeMinIntervalMs: 5_000,
     },
     spawning: {
       maxDepth: 3,
@@ -447,12 +428,6 @@ export function parseRexAgentsConfig(raw: unknown, source = "config.json"): RexA
     if (raw.rex.allowOutsideRex !== undefined) {
       cfg.rex.allowOutsideRex = assertBoolean(raw.rex.allowOutsideRex, "rex.allowOutsideRex");
     }
-    if (raw.rex.oscStatus !== undefined) {
-      cfg.rex.oscStatus = assertBoolean(raw.rex.oscStatus, "rex.oscStatus");
-    }
-    if (raw.rex.resumeWorktrees !== undefined) {
-      cfg.rex.resumeWorktrees = assertBoolean(raw.rex.resumeWorktrees, "rex.resumeWorktrees");
-    }
     if (raw.rex.useEventStream !== undefined) {
       cfg.rex.useEventStream = assertBoolean(raw.rex.useEventStream, "rex.useEventStream");
     }
@@ -491,23 +466,6 @@ export function parseRexAgentsConfig(raw: unknown, source = "config.json"): RexA
   }
 
   cfg.models = parseModelsSection(raw.models, source, "skip");
-
-  if (raw.persistent !== undefined) {
-    if (!isPlainObject(raw.persistent)) throw new Error(`Invalid config in ${source}: persistent must be an object`);
-    if (raw.persistent.maxAgents !== undefined) {
-      cfg.persistent.maxAgents = assertPositiveInt(raw.persistent.maxAgents, "persistent.maxAgents", 1);
-    }
-    if (raw.persistent.maxNotices !== undefined) {
-      cfg.persistent.maxNotices = assertPositiveInt(raw.persistent.maxNotices, "persistent.maxNotices", 0);
-    }
-    if (raw.persistent.noticeMinIntervalMs !== undefined) {
-      cfg.persistent.noticeMinIntervalMs = assertPositiveInt(
-        raw.persistent.noticeMinIntervalMs,
-        "persistent.noticeMinIntervalMs",
-        0,
-      );
-    }
-  }
 
   if (raw.spawning !== undefined) {
     if (!isPlainObject(raw.spawning)) throw new Error(`Invalid config in ${source}: spawning must be an object`);
@@ -671,7 +629,6 @@ export interface HerdrImportPayload {
   sourcePath: string;
   models: Partial<ModelConfig>;
   panes?: Partial<PaneConfig>;
-  persistent?: Partial<PersistentConfig>;
   supervision?: Partial<SupervisionConfig>;
   status?: Partial<StatusConfig>;
 }
@@ -719,10 +676,6 @@ export function readHerdrImportableConfig(agentDir = resolveAgentConfigDir()): H
     if (Object.keys(panes).length > 0) payload.panes = panes;
   }
 
-  if (isPlainObject(raw.persistent) && typeof raw.persistent.maxAgents === "number" && raw.persistent.maxAgents >= 1) {
-    payload.persistent = { maxAgents: Math.floor(raw.persistent.maxAgents) };
-  }
-
   if (
     isPlainObject(raw.supervision) &&
     typeof raw.supervision.hangWarningMinutes === "number" &&
@@ -747,7 +700,6 @@ export function writeTaskModelsConfig(options: {
   tasksMeta?: { generatedAt?: string; method?: string };
   patchSections?: {
     panes?: Partial<PaneConfig>;
-    persistent?: Partial<PersistentConfig>;
     supervision?: Partial<SupervisionConfig>;
     status?: Partial<StatusConfig>;
     defaultModel?: string;
@@ -782,12 +734,6 @@ export function writeTaskModelsConfig(options: {
     nextRaw.panes = {
       ...(isPlainObject(nextRaw.panes) ? nextRaw.panes : defaultRexAgentsConfig().panes),
       ...options.patchSections.panes,
-    };
-  }
-  if (options.patchSections?.persistent) {
-    nextRaw.persistent = {
-      ...(isPlainObject(nextRaw.persistent) ? nextRaw.persistent : defaultRexAgentsConfig().persistent),
-      ...options.patchSections.persistent,
     };
   }
   if (options.patchSections?.supervision) {

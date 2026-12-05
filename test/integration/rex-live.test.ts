@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { RexClient } from "../../src/rex/cli.ts";
 import { inspectRexBlock } from "../../src/rex/inspect.ts";
-import { formatOsc7501 } from "../../src/rex/osc-status.ts";
 import { RexSurfaceProvider } from "../../src/rex/surface.ts";
 
 describe("Live Rex server integration (isolated disposable session)", () => {
@@ -64,24 +63,18 @@ describe("Live Rex server integration (isolated disposable session)", () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it("creates grouped Agents windows (maxPerTab=2), captures exit code, reads OSC 7501 & sends Escape", async () => {
+  it("creates grouped Agents windows (maxPerTab=2), captures exit code, and sends Escape", async () => {
     const surface = new RexSurfaceProvider({ client });
     const paneConfig = { mode: "grouped" as const, direction: "right" as const, maxPerTab: 2 };
 
-    // 1. Direct command launch with exit.on_completion=false & OSC 7501 emission
-    const oscDone = formatOsc7501({
-      state: "done",
-      app: "pi-rex-test",
-      msg: "Live check complete",
-    });
-    const oscB64 = Buffer.from(oscDone, "utf8").toString("base64");
+    // 1. Direct command launch with exit.on_completion=false
     const l1 = await surface.launchSurface(
       {
         name: "live-worker-1",
         cwd: tempDir,
         scriptPath: join(tempDir, "run1.sh"),
         scriptPreamble: "",
-        command: `printf '%s' '${oscB64}' | base64 -d\necho "HELLO_REX_LIVE"\nsleep 0.1\nexit 7`,
+        command: 'echo "HELLO_REX_LIVE"\nsleep 0.1\nexit 7',
       },
       paneConfig,
     );
@@ -113,7 +106,7 @@ describe("Live Rex server integration (isolated disposable session)", () => {
     assert.equal(l2.windowId, l1.windowId);
     assert.notEqual(l3.windowId, l1.windowId);
 
-    // Poll until l1 exits with code 7 and inspect OSC 7501 + capture
+    // Poll until l1 exits with code 7, then capture its terminal output.
     const deadline = Date.now() + 8_000;
     let insp = await inspectRexBlock(client, testSessionId, l1.blockId);
     while (Date.now() < deadline && !(insp.kind === "present" && insp.ended)) {
@@ -125,8 +118,6 @@ describe("Live Rex server integration (isolated disposable session)", () => {
     if (insp.kind === "present") {
       assert.equal(insp.ended, true);
       assert.equal(insp.exitCode, 7);
-      assert.equal(insp.agentStatus, "done");
-      assert.equal(insp.statusMessage, "Live check complete");
     }
 
     const screen = await surface.readScreen(testSessionId, l1.blockId, 40);

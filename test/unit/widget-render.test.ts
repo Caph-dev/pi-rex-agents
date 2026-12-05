@@ -30,31 +30,19 @@ function makeRun(id: string, name: string, interrupted: boolean, mode: AgentMode
   return {
     id,
     name,
-    task: "task",
     agent: "scout",
-    cli: "pi",
-    supportsTurnInterrupt: true,
     rexSessionId: "s1",
-    windowId: "w1",
     blockId: "b1",
-    worktreeSession: false,
     cwd: "/tmp",
     sessionFile: "/tmp/s.jsonl",
-    artifactDir: "/tmp",
     sentinelFile: "/tmp/s.done",
     mode,
     interactive: mode === "interactive",
-    autoExit: mode === "task",
     closeOnDone: true,
-    persistent: mode === "specialist",
     idleReminder: INITIAL_IDLE_REMINDER,
-    notify: false,
-    plans: [{ model: "p/m", provider: "p", modelId: "m", thinking: "low", source: "explicit" }],
-    planIndex: 0,
-    attemptedModels: ["p/m"],
+    plan: { model: "p/m", provider: "p", modelId: "m", thinking: "low", source: "explicit" },
     lifecycle: lc,
     abortController: new AbortController(),
-    launchOptionsSnapshot: { name, task: "task" },
   };
 }
 
@@ -136,7 +124,7 @@ describe("Widget width invariants, amber border & tool/command registration", ()
     assert.ok(openOnlyHeader.includes("<warning>"));
   });
 
-  it("registers 8 rex_agents tools and 7 rex-* commands", () => {
+  it("registers 7 rex_agents tools and 5 rex-* commands", () => {
     const registeredTools: Array<{ name: string; namespace?: { name: string }; defaultActive?: boolean }> = [];
     const registeredCommands: string[] = [];
     const registeredRenderers: string[] = [];
@@ -160,7 +148,6 @@ describe("Widget width invariants, amber border & tool/command registration", ()
         "rex_agent",
         "rex_agent_list",
         "rex_agent_resume",
-        "rex_agent_send",
         "rex_agent_stop",
         "rex_agent_write_models",
         "rex_worktree_list",
@@ -176,7 +163,7 @@ describe("Widget width invariants, amber border & tool/command registration", ()
 
     assert.deepEqual(
       registeredCommands.sort(),
-      ["rex-agent", "rex-agents", "rex-doctor", "rex-init", "rex-iterate", "rex-plan", "rex-worktree"],
+      ["rex-agent", "rex-agents", "rex-doctor", "rex-init", "rex-worktree"],
     );
     assert.deepEqual(registeredRenderers.sort(), ["rex_agent_result", "rex_agent_status"]);
   });

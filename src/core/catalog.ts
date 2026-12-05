@@ -5,7 +5,7 @@ import { TASK_CATEGORIES, isTaskCategory, resolveAgentConfigDir, type TaskCatego
 import { isAgentMode, type AgentMode } from "./mode.ts";
 
 export type SubagentSessionMode = "standalone" | "lineage-only" | "fork";
-export type AgentSource = "project" | "global" | "pack" | "bundled";
+export type AgentSource = "project" | "global" | "bundled";
 
 export interface AgentDefinition {
   name: string;
@@ -21,8 +21,6 @@ export interface AgentDefinition {
   denyTools?: string;
   mode?: AgentMode;
   cwd?: string;
-  cli?: string;
-  commandTemplate?: string;
   body?: string;
   disableModelInvocation: boolean;
   source: AgentSource;
@@ -33,26 +31,11 @@ export const PARENT_ORCHESTRATION_TOOLS: readonly string[] = [
   "rex_agent",
   "rex_agent_list",
   "rex_agent_resume",
-  "rex_agent_send",
   "rex_agent_stop",
   "rex_worktree_list",
   "rex_worktree_remove",
   "rex_agent_write_models",
 ];
-
-const LEGACY_TOOL_ALIASES: Record<string, string> = {
-  subagent: "rex_agent",
-  subagents_list: "rex_agent_list",
-  subagent_resume: "rex_agent_resume",
-  subagent_send: "rex_agent_send",
-  subagent_stop: "rex_agent_stop",
-  worktree_list: "rex_worktree_list",
-  worktree_remove: "rex_worktree_remove",
-  subagents_write_task_models: "rex_agent_write_models",
-  subagent_done: "rex_agent_done",
-  caller_ping: "rex_agent_ping",
-  caller_notify: "rex_agent_notify",
-};
 
 const CORE_DIR = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_BUNDLED_AGENTS_DIR = join(CORE_DIR, "..", "..", "agents");
@@ -62,11 +45,6 @@ export class InvalidAgentFileError extends Error {
     super(message);
     this.name = "InvalidAgentFileError";
   }
-}
-
-export function normalizeToolName(name: string): string {
-  const trimmed = name.trim();
-  return LEGACY_TOOL_ALIASES[trimmed] ?? trimmed;
 }
 
 function parseBool(value: string): boolean | undefined {
@@ -143,7 +121,7 @@ export function parseAgentMarkdown(
   if (modeRaw) {
     if (!isAgentMode(modeRaw)) {
       throw new InvalidAgentFileError(
-        `Invalid mode "${modeRaw}" in ${filePath}. Expected task, interactive, or specialist.`,
+        `Invalid mode "${modeRaw}" in ${filePath}. Expected task or interactive.`,
       );
     }
     mode = modeRaw;
@@ -163,8 +141,6 @@ export function parseAgentMarkdown(
     ...(frontmatter["deny-tools"] ? { denyTools: frontmatter["deny-tools"] } : {}),
     ...(mode ? { mode } : {}),
     ...(frontmatter.cwd ? { cwd: frontmatter.cwd } : {}),
-    ...(frontmatter.cli ? { cli: frontmatter.cli } : {}),
-    ...(frontmatter.command ? { commandTemplate: frontmatter.command } : {}),
     ...(body ? { body } : {}),
     disableModelInvocation: parseBool(frontmatter["disable-model-invocation"] ?? "") ?? false,
     source,
@@ -194,7 +170,6 @@ export interface DiscoverCatalogOptions {
   cwd?: string;
   agentDir?: string;
   bundledDir?: string;
-  packDirs?: readonly string[];
 }
 
 export function discoverAllAgents(options: DiscoverCatalogOptions = {}): AgentDefinition[] {
@@ -205,7 +180,6 @@ export function discoverAllAgents(options: DiscoverCatalogOptions = {}): AgentDe
   const layers: Array<{ dir: string; source: AgentSource }> = [
     { dir: join(cwd, ".pi", "agents"), source: "project" },
     { dir: join(agentDir, "agents"), source: "global" },
-    ...(options.packDirs ?? []).map((dir) => ({ dir, source: "pack" as const })),
     { dir: bundledDir, source: "bundled" },
   ];
 
@@ -244,8 +218,8 @@ export function resolveDenyTools(agentDefs: Pick<AgentDefinition, "spawning" | "
 
   if (agentDefs.denyTools) {
     for (const item of agentDefs.denyTools.split(",")) {
-      const normalized = normalizeToolName(item);
-      if (normalized) denied.add(normalized);
+      const name = item.trim();
+      if (name) denied.add(name);
     }
   }
   return denied;

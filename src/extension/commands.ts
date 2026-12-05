@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { copyToClipboard, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { discoverVisibleAgents, loadAgentDefinition } from "../core/catalog.ts";
 import {
@@ -17,19 +16,12 @@ import { projectLifecycle } from "../core/lifecycle.ts";
 import { isThinkingLevel, resolveRuntimePlans } from "../core/routing.ts";
 import { launchSubagent, stopSubagent, type RunnerDependencies, type RunningSubagent } from "../core/runner.ts";
 import { inspectWorktree, readWorktreeRegistry, removeManagedWorktree } from "../core/worktree.ts";
-import { formatRexResumeTrustLua } from "../rex/osc-resume.ts";
 import {
   formatRexDoctorReport,
   inspectCategoryModels,
   inspectParentPi,
-  inspectResumeRule,
   readOutcomeLedgerTail,
 } from "./doctor.ts";
-import { buildRexIteratePrompt, buildRexPlanPrompt } from "./plan-prompt.ts";
-
-function canonicalSafe(p: string): string {
-  return p;
-}
 
 function splitFirstToken(raw: string): { head: string; rest: string } {
   const trimmed = raw.trim();
@@ -217,7 +209,6 @@ async function confirmHerdrImport(host: InitHost, imported: HerdrImportPayload):
       ...(imported.models.default ? { defaultModel: imported.models.default } : {}),
       ...(imported.models.agents ? { agents: imported.models.agents } : {}),
       ...(imported.panes ? { panes: imported.panes } : {}),
-      ...(imported.persistent ? { persistent: imported.persistent } : {}),
       ...(imported.supervision ? { supervision: imported.supervision } : {}),
       ...(imported.status ? { status: imported.status } : {}),
     },
@@ -322,7 +313,6 @@ async function runRexInit(host: InitHost, args: string): Promise<void> {
   await chooseTaskModels(host);
 }
 
-const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FOCUS_ACTION = "Focus";
 const INTERRUPT_ACTION = "Interrupt turn";
 const STOP_ACTION = "Stop run";
@@ -338,29 +328,8 @@ export function formatRunningAgents(runs: readonly RunningSubagent[]): string {
     .join("\n");
 }
 
-export function childResumeCommand(
-  run: { sessionFile: string; worktree?: unknown },
-  childEntryPath: string,
-): string {
-  if (run.worktree) {
-    const id = readPiSessionId(run.sessionFile);
-    const session = id && SESSION_UUID.test(id) ? id : run.sessionFile;
-    return `pi --session ${shellQuote(session)}`;
-  }
+export function childResumeCommand(run: { sessionFile: string }, childEntryPath: string): string {
   return `pi --session ${shellQuote(run.sessionFile)} -e ${shellQuote(childEntryPath)}`;
-}
-
-function readPiSessionId(sessionFile: string): string | undefined {
-  try {
-    const first = readFileSync(sessionFile, "utf8")
-      .split(/\r?\n/)
-      .find((line) => line.length > 0);
-    if (!first) return undefined;
-    const parsed = JSON.parse(first) as { id?: unknown };
-    return typeof parsed.id === "string" ? parsed.id : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 function agentChoice(run: RunningSubagent): string {
@@ -435,7 +404,7 @@ export function registerRexCommands(options: {
           return;
         }
         const lines = agents.map(
-          (a) => `- ${a.name} [${a.source}]${a.cli ? ` (${a.cli})` : ""}: ${a.description ?? "(no description)"}`,
+          (a) => `- ${a.name} [${a.source}]: ${a.description ?? "(no description)"}`,
         );
         ctx.ui.notify(`Available Rex subagent roles:\n${lines.join("\n")}`, "info");
         return;
@@ -525,7 +494,7 @@ export function registerRexCommands(options: {
         const activePaths = new Set(
           [...deps.runtime.runningSubagents.values()]
             .filter((r) => r.worktree)
-            .map((r) => canonicalSafe(r.worktree!.path)),
+            .map((r) => r.worktree!.path),
         );
         const outcome = await removeManagedWorktree({
           target,
@@ -570,25 +539,19 @@ export function registerRexCommands(options: {
     },
   });
 
-  // 3. /rex-init [--draft | --import-herdr | --resume-rules]
+  // 3. /rex-init [--draft | --import-herdr]
   pi.registerCommand("rex-init", {
-    description: "Initialize ~/.pi/agent/rex-agents/config.json (--draft, --import-herdr, --resume-rules)",
+    description: "Initialize ~/.pi/agent/rex-agents/config.json (--draft, --import-herdr)",
     handler: async (args: string, ctx: ExtensionCommandContext) => {
-      const trimmed = args.trim();
-      if (trimmed === "--resume-rules") {
-        const lua = formatRexResumeTrustLua(agentDir);
-        ctx.ui.notify(`Add these OSC 7577 trust rules to ~/.config/rex/init.lua:\n\n${lua}`, "info");
-        return;
-      }
       await runRexInit(
         { pi, ctx, agentDir, examplePath, refreshConfig, configFile, onConfigUpdated },
-        trimmed,
+        args,
       );
     },
   });
 
   pi.registerCommand("rex-doctor", {
-    description: "Check Rex, the pi binary, config, category models, and the worktree resume rule",
+    description: "Check Rex, the pi binary, config, and category models",
     handler: async (_args: string, ctx: ExtensionCommandContext) => {
       refreshConfig();
       const state = configFile();
@@ -600,43 +563,15 @@ export function registerRexCommands(options: {
         tasks: state.config.models.tasks,
         catalog,
       });
-      const resume = inspectResumeRule(agentDir);
       const text = formatRexDoctorReport({
         rexBlockSet: Boolean(process.env.REX_BLOCK?.trim()),
         piText: piBinary.text,
         configError: state.error,
         modelText: models.text,
-        resumeText: resume.text,
         ledgerLines: readOutcomeLedgerTail(agentDir),
       });
-      const warning = Boolean(state.error) || !piBinary.ok || !models.ok || !resume.ok;
+      const warning = Boolean(state.error) || !piBinary.ok || !models.ok;
       ctx.ui.notify(text, warning ? "warning" : "info");
-    },
-  });
-
-  // 4. /rex-plan <goal>
-  pi.registerCommand("rex-plan", {
-    description: "Run multi-phase planning, implementation, and review using Rex subagents",
-    handler: async (args: string, ctx: ExtensionCommandContext) => {
-      const goal = args.trim();
-      if (!goal) {
-        ctx.ui.notify("Usage: /rex-plan <goal>", "warning");
-        return;
-      }
-      pi.sendUserMessage(buildRexPlanPrompt(goal));
-    },
-  });
-
-  // 5. /rex-iterate <task>
-  pi.registerCommand("rex-iterate", {
-    description: "Fork the current conversation into an interactive Rex subagent for quick fixes",
-    handler: async (args: string, ctx: ExtensionCommandContext) => {
-      const task = args.trim();
-      if (!task) {
-        ctx.ui.notify("Usage: /rex-iterate <task>", "warning");
-        return;
-      }
-      pi.sendUserMessage(buildRexIteratePrompt(task));
     },
   });
 }

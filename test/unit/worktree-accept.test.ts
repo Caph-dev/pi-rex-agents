@@ -5,14 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { formatAcceptLine, verifyAcceptInParent } from "../../src/core/accept.ts";
-import { NoticeRateLimiter } from "../../src/core/persistent.ts";
 import {
   createManagedWorktree,
   inspectWorktree,
   removeManagedWorktree,
 } from "../../src/core/worktree.ts";
 
-describe("Managed Git worktrees, accept checks & persistent notice limits", () => {
+describe("Managed Git worktrees and accept checks", () => {
   let rootDir: string;
   let repoDir: string;
   let agentDir: string;
@@ -114,7 +113,7 @@ describe("Managed Git worktrees, accept checks & persistent notice limits", () =
     assert.ok(branches.includes("ticket/1"));
   });
 
-  it("removes a worktree whose only untracked file is the launch settings", async () => {
+  it("treats a project settings file as a user change during worktree removal", async () => {
     const wt = await createManagedWorktree({
       id: "wt-settings",
       name: "settings",
@@ -135,9 +134,9 @@ describe("Managed Git worktrees, accept checks & persistent notice limits", () =
       activeWorktreePaths: new Set(),
       agentDir,
     });
-    assert.equal(removed.removed, true);
-    assert.equal(removed.wipCommitSha, undefined);
-    assert.equal(existsSync(wt.path), false);
+    assert.equal(removed.removed, false);
+    assert.match(removed.error ?? "", /preserve=true/);
+    assert.equal(existsSync(join(settingsDir, "settings.json")), true);
   });
 
   it("verifies accept checks independently in parent", async () => {
@@ -164,13 +163,4 @@ describe("Managed Git worktrees, accept checks & persistent notice limits", () =
     assert.equal(skipped.verdict, "skipped");
   });
 
-  it("enforces persistent specialist notice rate limit and cap", () => {
-    const limiter = new NoticeRateLimiter(2, 1000);
-    assert.equal(limiter.tryConsume(1000).allowed, true);
-    assert.equal(limiter.tryConsume(1200).allowed, false); // rate-limited
-    assert.equal(limiter.tryConsume(2500).allowed, true);
-    const overCap = limiter.tryConsume(5000);
-    assert.equal(overCap.allowed, false);
-    assert.ok(overCap.reason?.includes("cap"));
-  });
 });

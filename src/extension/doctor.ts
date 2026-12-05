@@ -2,7 +2,6 @@ import { accessSync, constants, existsSync, readFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { TASK_CATEGORIES, getOutcomeLedgerPath, type TaskCategory } from "../core/config.ts";
 import { NEXT_STEP_PI_BIN, NEXT_STEP_UNSET_PI_BIN, appendNextStep } from "../core/host-text.ts";
-import { formatRexResumeTrustLua, getRexWorktreesDir } from "../rex/osc-resume.ts";
 
 export interface DoctorCheck {
   ok: boolean;
@@ -51,27 +50,6 @@ export function inspectCategoryModels(options: {
   return { ok: false, text: missing.join("\n") };
 }
 
-export function inspectResumeRule(agentDir?: string): DoctorCheck {
-  const lua = formatRexResumeTrustLua(agentDir);
-  const expected = getRexWorktreesDir(agentDir);
-  const commandOk = /command\s*=\s*\{\s*"pi"\s*,\s*"--session"\s*,\s*rex\.match\.uuid\s*\}/.test(lua);
-  const hasFlags = /\bflags\s*=/.test(lua);
-  const dirMatch = lua.match(/dir\s*=\s*("(?:\\.|[^"\\])*")/);
-  let dir = "";
-  if (dirMatch?.[1]) {
-    try {
-      const parsed = JSON.parse(dirMatch[1]) as unknown;
-      dir = typeof parsed === "string" ? parsed : "";
-    } catch {
-      dir = "";
-    }
-  }
-  if (commandOk && !hasFlags && dir === expected) {
-    return { ok: true, text: `Resume rule is pi --session with no flags, and dir is ${expected}.` };
-  }
-  return { ok: false, text: `Resume rule is not a no-flags pi --session rule for ${expected}.` };
-}
-
 export function readOutcomeLedgerTail(agentDir: string, limit = 5): string[] | null {
   const ledgerPath = getOutcomeLedgerPath(agentDir);
   try {
@@ -90,7 +68,6 @@ export function formatRexDoctorReport(input: {
   piText: string;
   configError: string | null;
   modelText: string;
-  resumeText: string;
   ledgerLines: readonly string[] | null;
 }): string {
   const lines = [
@@ -98,7 +75,6 @@ export function formatRexDoctorReport(input: {
     input.piText,
     input.configError ?? "Config parsed.",
     input.modelText,
-    input.resumeText,
   ];
   if (input.ledgerLines) {
     lines.push(input.ledgerLines.length === 0 ? "Outcome ledger is empty." : "Outcome ledger:");

@@ -4,8 +4,6 @@
   },
   "rex": {
     "allowOutsideRex": false,
-    "oscStatus": true,
-    "resumeWorktrees": true,
     "useEventStream": true
   },
   "panes": {
@@ -21,11 +19,6 @@
     "agents": {},
     "tasks": {},
     "tasksThinking": {}
-  },
-  "persistent": {
-    "maxAgents": 3,
-    "maxNotices": 50,
-    "noticeMinIntervalMs": 5000
   },
   "spawning": {
     "maxDepth": 3

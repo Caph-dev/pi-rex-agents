@@ -77,7 +77,6 @@ describe("Config stays usable when the file is wrong", { concurrency: false }, (
     const seen: string[] = [];
     const surface = {
       allowOutsideRex: true,
-      resumeWorktrees: true,
       async launchSurface(_options: unknown, panes: { mode: string }) {
         seen.push(panes.mode);
         throw new Error(`saw ${panes.mode}`);
@@ -174,7 +173,7 @@ describe("Config stays usable when the file is wrong", { concurrency: false }, (
     const text = notices.join("\n");
     assert.match(text, /REX_BLOCK is (set|unset)\./);
     assert.match(text, /panes\.mode/);
-    assert.match(text, /Resume rule is pi --session with no flags, and dir is /);
+    assert.doesNotMatch(text, /resume rule/i);
     assert.match(text, /ledger-line-6/);
     assert.match(text, /ledger-line-2/);
     assert.equal(text.includes("ledger-line-1"), false);

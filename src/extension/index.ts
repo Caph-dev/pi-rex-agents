@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ToolNamespace } from "@earendil-works/pi-coding-agent";
@@ -21,13 +21,11 @@ import {
   getOrCreateRuntimeState,
   launchSubagent,
   resumeSubagent,
-  sendToPersistentSpecialist,
   stopSubagent,
   type AgentStopResult,
   type RunnerDependencies,
 } from "../core/runner.ts";
 import { inspectWorktree, readWorktreeRegistry, removeManagedWorktree } from "../core/worktree.ts";
-import { RexOscStatusTracker, attachRexOscStatusBridges } from "../rex/osc-status.ts";
 import { RexSurfaceProvider } from "../rex/surface.ts";
 import { registerRexCommands } from "./commands.ts";
 import { registerRexMessageRenderers, renderRexAgentCall, renderToolTextResult } from "./renderers.ts";
@@ -68,7 +66,7 @@ const RexAgentParams = Type.Object({
   model: Type.Optional(
     Type.String({
       description:
-        "Exact provider/model-id, comma-separated fallback list, or task:<category> (coding, review, recon, qa, architecture, docs).",
+        "Exact provider/model-id or task:<category> (coding, review, recon, qa, architecture, docs).",
     }),
   ),
   thinking: Type.Optional(ThinkingSchema),
@@ -83,13 +81,10 @@ const RexAgentParams = Type.Object({
     Type.Boolean({ description: "Force full-context fork (true) or standalone (false)." }),
   ),
   mode: Type.Optional(
-    Type.Union([Type.Literal("task"), Type.Literal("interactive"), Type.Literal("specialist")], {
+    Type.Union([Type.Literal("task"), Type.Literal("interactive")], {
       description:
-        'Child lifetime. "task" exits and returns the result (default). "interactive" stays open until /rex-done. "specialist" stays open for rex_agent_send.',
+        'Child lifetime. "task" exits and returns the result (default). "interactive" stays open until /rex-done.',
     }),
-  ),
-  notify: Type.Optional(
-    Type.Boolean({ description: 'When mode is "specialist", allow rex_agent_notify updates between tasks.' }),
   ),
   closeOnDone: Type.Optional(
     Type.Boolean({ description: "Override behavior.closeOnDone for this launch (false leaves pane open)." }),
@@ -112,9 +107,6 @@ const RexAgentParams = Type.Object({
       Type.Null(),
     ]),
   ),
-  resumeSessionId: Type.Optional(
-    Type.String({ description: "Claude session ID to resume when agent uses cli: claude." }),
-  ),
 });
 
 const StopParams = Type.Object({
@@ -122,7 +114,7 @@ const StopParams = Type.Object({
   name: Type.Optional(Type.String({ description: "Exact unambiguous subagent display name" })),
   scope: Type.Union([Type.Literal("turn"), Type.Literal("run")], {
     description:
-      '"turn" interrupts the current turn and leaves the session open. "run" stops the child. A specialist shuts down through its inbox. Any other run is cancelled.',
+      '"turn" interrupts the current turn and leaves the session open. "run" cancels the child.',
   }),
 });
 
@@ -134,12 +126,6 @@ function formatStopResult(res: AgentStopResult): string {
   const detail = res.error ? `: ${res.error}` : ".";
   return `Stop ${res.status} for "${res.name}" (${res.id})${detail}`;
 }
-
-const SendParams = Type.Object({
-  id: Type.Optional(Type.String({ description: "Target persistent specialist ID" })),
-  name: Type.Optional(Type.String({ description: "Target persistent specialist name" })),
-  message: Type.String({ description: "Next task prompt to deliver to the idle specialist" }),
-});
 
 const ResumeParams = Type.Object({
   sessionPath: Type.String({ description: "Path to the previous Pi child .jsonl session file" }),
@@ -211,13 +197,11 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
       options.surface ??
       new RexSurfaceProvider({
         allowOutsideRex: config.rex.allowOutsideRex,
-        resumeWorktrees: config.rex.resumeWorktrees,
       });
 
     const adopt = (next: RexAgentsConfig): void => {
       Object.assign(config, next);
       surface.allowOutsideRex = config.rex.allowOutsideRex;
-      surface.resumeWorktrees = config.rex.resumeWorktrees;
     };
 
     const applyConfig = (next: RexAgentsConfig): void => {
@@ -257,12 +241,7 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
     };
 
     const runtime = getOrCreateRuntimeState();
-    const oscTracker = new RexOscStatusTracker({
-      enabled: config.rex.oscStatus,
-    });
     runtime.config = config;
-    runtime.surface = surface;
-    runtime.oscTracker = oscTracker;
 
     const widget = createWidgetController({ runtime, config });
     runtime.onWidgetChange = () => widget.updateWidget();
@@ -276,7 +255,6 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
       refreshConfig,
     };
 
-    attachRexOscStatusBridges(pi, oscTracker);
     registerRexMessageRenderers(pi);
 
     const rosterGuideline = config.guidelines.launchRoster
@@ -323,8 +301,8 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
       label: "Rex Agent List",
       namespace: REX_AGENTS_NAMESPACE,
       description:
-        "List available subagent role definitions, active/idle runs (including persistent specialists), and Rex supervision state.",
-      promptSnippet: "List available Rex subagent roles, active runs, and live persistent specialists.",
+        "List available subagent role definitions, active runs, and Rex supervision state.",
+      promptSnippet: "List available Rex subagent roles and active runs.",
       parameters: Type.Object({}),
       renderResult: (res, opts, theme) => renderToolTextResult(res, opts, theme),
       async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
@@ -334,7 +312,7 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
             ? ["(none)"]
             : roles.map(
                 (r) =>
-                  `- ${r.name} [${r.source}]${r.cli ? ` cli=${r.cli}` : ""}${r.model ? ` model=${r.model}` : ""}: ${r.description ?? ""}`,
+                  `- ${r.name} [${r.source}]${r.model ? ` model=${r.model}` : ""}: ${r.description ?? ""}`,
               );
 
         const active = [...runtime.runningSubagents.values()];
@@ -343,10 +321,7 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
             ? ["(none)"]
             : active.map((r) => {
                 const proj = projectLifecycle(r.lifecycle);
-                const extra = r.persistent
-                  ? `persistent(${r.persistentState?.status ?? "?"}, completed=${r.persistentState?.completedTasks ?? 0})`
-                  : "ordinary";
-                return `- ${r.id} "${r.name}" [${proj.label} ${formatShortDuration(proj.elapsedMs)}] ${extra} block=${r.blockId}`;
+                return `- ${r.id} "${r.name}" [${proj.label} ${formatShortDuration(proj.elapsedMs)}] ${r.mode} block=${r.blockId}`;
               });
 
         const rexAvail = await surface.isAvailable();
@@ -356,7 +331,7 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
           "Roles:",
           ...roleLines,
           "",
-          "Active runs & persistent specialists:",
+          "Active runs:",
           ...activeLines,
         ].join("\n");
 
@@ -390,40 +365,13 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
       },
     });
 
-    // 4. rex_agent_send
-    pi.registerTool({
-      name: "rex_agent_send",
-      label: "Rex Agent Send",
-      namespace: REX_AGENTS_NAMESPACE,
-      description:
-        "Deliver the next sequential task to an idle persistent Rex specialist (rejects with rejected-busy while working).",
-      parameters: SendParams,
-      renderResult: (res, opts, theme) => renderToolTextResult(res, opts, theme),
-      async execute(_id, params: Static<typeof SendParams>) {
-        const res = await sendToPersistentSpecialist(deps, params);
-        return {
-          content: [
-            {
-              type: "text",
-              text:
-                res.status === "sent"
-                  ? `Sent task ${res.taskId} to persistent specialist "${res.name}" (${res.id}).`
-                  : `Rejected (${res.status}): ${res.reason}`,
-            },
-          ],
-          details: res,
-          isError: res.status !== "sent",
-        };
-      },
-    });
-
-    // 5. rex_agent_stop
+    // 4. rex_agent_stop
     pi.registerTool({
       name: "rex_agent_stop",
       label: "Rex Agent Stop",
       namespace: REX_AGENTS_NAMESPACE,
       description:
-        'Interrupt the current turn with scope "turn", or stop the child with scope "run". A specialist run shuts down through its inbox. Any other run is cancelled. scope is required.',
+        'Interrupt the current turn with scope "turn", or cancel the child with scope "run". Scope is required.',
       parameters: StopParams,
       renderResult: (res, opts, theme) => renderToolTextResult(res, opts, theme),
       async execute(_id, params: Static<typeof StopParams>) {
@@ -444,7 +392,7 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
       },
     });
 
-    // 6. rex_worktree_list
+    // 5. rex_worktree_list
     pi.registerTool({
       name: "rex_worktree_list",
       label: "Rex Worktree List",
@@ -469,7 +417,7 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
       },
     });
 
-    // 7. rex_worktree_remove
+    // 6. rex_worktree_remove
     pi.registerTool({
       name: "rex_worktree_remove",
       label: "Rex Worktree Remove",
@@ -506,7 +454,7 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
       },
     });
 
-    // 8. rex_agent_write_models (inactive until /rex-init "Let the model draft")
+    // 7. rex_agent_write_models (inactive until /rex-init "Let the model draft")
     pi.registerTool({
       name: "rex_agent_write_models",
       label: "Rex Agent Write Models",
@@ -604,4 +552,3 @@ export function createRexAgentsExtension(options: RexAgentsExtensionOptions = {}
 
 const defaultExtension = createRexAgentsExtension();
 export default defaultExtension;
-export { existsSync };
