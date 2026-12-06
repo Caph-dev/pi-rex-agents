@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 - Split launching, monitoring, runtime state, and controls into focused modules. Live reload preserves runs, queued results, and Rex window placement in one runtime.
 - Reduced parent tools to four. `rex_agent({ resumeSession })` restores saved tool policy, and `rex_agent_list` includes managed worktrees. Worktree tools and commands share the same registry handling.
