@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1
+
+- Hardened subagent completion and accept verification: require explicit completion reports (never treat bare exit code 0 or truncated/aborted turns as done), defer `rex_agent_done`/`rex_agent_ping` until the active turn settles, isolate worktree pings on a separate non-terminal channel, and terminate detached accept process groups on timeout, cancel, or shutdown.
+- Hardened managed Git worktree safety: serialize registry writes and per-worktree removals with file locks, inspect all Rex session blocks before closing a session, verify checkout root and branch before WIP commits or removal, retain partially created checkouts on hook failure, and avoid repo-wide `git worktree prune`.
+- Improved session resume and launch reliability: enforce exclusive `.active.lock` ownership across processes, canonicalize working directories with native realpath, preserve original session `cwd`/policy on resume, and isolate result delivery across `/new` session switches.
+- Improved Rex error classification, `/rex-doctor` diagnostics, `/rex-init` config preservation, and English/Chinese documentation.
+
 ## 0.4.0
 
 - Split launching, monitoring, runtime state, and controls into focused modules. Live reload preserves runs, queued results, and Rex window placement in one runtime.
