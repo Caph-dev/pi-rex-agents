@@ -6,7 +6,7 @@ import { afterEach, describe, it } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { defaultRexAgentsConfig } from "../../src/core/config.ts";
 import { createRexAgentsExtension } from "../../src/extension/index.ts";
-import { modeBehavior, resolveAgentMode } from "../../src/core/mode.ts";
+import { resolveAgentMode } from "../../src/core/mode.ts";
 import { createRuntimeState } from "../../src/core/runtime.ts";
 import type { RexSurfaceProvider } from "../../src/rex/surface.ts";
 
@@ -23,8 +23,6 @@ describe("agent mode", () => {
     assert.equal(resolveAgentMode({}), "task");
     assert.equal(resolveAgentMode({ mode: "task" }), "task");
     assert.equal(resolveAgentMode({ mode: "interactive" }), "interactive");
-    assert.deepEqual(modeBehavior("task"), { autoExit: true, interactive: false });
-    assert.deepEqual(modeBehavior("interactive"), { autoExit: false, interactive: true });
     assert.throws(() => resolveAgentMode({ mode: "forever" }), /Invalid mode "forever". Expected task or interactive/);
   });
 

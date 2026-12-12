@@ -12,10 +12,11 @@ import { readLaunchPolicy } from "../../src/core/session.ts";
 import { createNodeRexExecutor, RexClient } from "../../src/rex/client.ts";
 import { RexSurfaceProvider } from "../../src/rex/surface.ts";
 
-it("runs and resumes Pi in live Rex blocks with environment hygiene and completion cleanup", { timeout: 30_000 }, async () => {
+it("runs and resumes stubbed Pi in live Rex blocks with environment hygiene and completion cleanup", { timeout: 30_000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), "rex-smoke-"));
   const savedEnv = { PATH: process.env.PATH, REX_BLOCK: process.env.REX_BLOCK, PI_BIN: process.env.PI_BIN };
   const runtime = createRuntimeState();
+  runtime.liveSessionId = "parent";
   const deliveries: { customType: string; content: string; details: SubagentResultDetails }[] = [];
   runtime.liveApi = {
     sendMessage(message: (typeof deliveries)[number], options: { triggerTurn?: boolean }) {
@@ -68,8 +69,8 @@ it("runs and resumes Pi in live Rex blocks with environment hygiene and completi
       'test "$8" = read,bash,edit,write,grep,find,ls,rex_agent_done,rex_agent_ping || exit 16',
       'printf "%s\\n%s\\n" "$REX_BLOCK" "$PATH" > "$PI_REX_AGENT_ID.env"',
       'printf \'{"type":"session"}\\n\' > "$PI_REX_AGENT_SESSION"',
-      'printf \'{"type":"done","summary":"finished %s"}\\n\' "$PI_REX_AGENT_NAME" > "$PI_REX_AGENT_SESSION.tmp"',
-      '/bin/mv "$PI_REX_AGENT_SESSION.tmp" "$PI_REX_AGENT_SESSION.exit"',
+      'printf \'{"type":"done","summary":"finished %s"}\\n\' "$PI_REX_AGENT_NAME" > "$PI_REX_AGENT_EXIT_FILE.tmp"',
+      '/bin/mv "$PI_REX_AGENT_EXIT_FILE.tmp" "$PI_REX_AGENT_EXIT_FILE"',
     ].join("\n") + "\n", { mode: 0o700 });
     const config = defaultRexAgentsConfig();
     config.models.worker = { model: "test/worker", thinking: "high" };
@@ -90,7 +91,8 @@ it("runs and resumes Pi in live Rex blocks with environment hygiene and completi
     const resumed = await launchSubagent(deps, ctx, pi, { resumeSession: launched.sessionFile, task: "Test resume" });
     assert.equal(resumed.sessionFile, launched.sessionFile);
     assert.notEqual(resumed.blockId, launched.blockId);
-    await assertCompletion(resumed, "finished Resume");
+    assert.equal(resumed.name, "worker");
+    await assertCompletion(resumed, "finished worker");
     assert.equal(injectedEnvironments, 2);
     assert.equal(runtime.heldDeliveries.length, 0);
     assert.equal((await surface.inspectBlock(sessionId, parentBlock)).kind, "present");
@@ -108,7 +110,7 @@ it("runs and resumes Pi in live Rex blocks with environment hygiene and completi
       assert.equal(details.summary, summary);
       assert.equal(readFileSync(join(root, `${run.id}.env`), "utf8"), `${run.blockId}\n${launchPath}\n`);
       assert.equal(process.env.PATH, launchPath);
-      assert.equal(existsSync(`${run.sessionFile}.exit`), false);
+      assert.equal(existsSync(join(root, "artifacts", "parent", `exit-${run.id}.json`)), false);
       assert.equal(runtime.runningSubagents.size, 0);
       assert.equal((await surface.inspectBlock(run.rexSessionId, run.blockId)).kind, "missing");
     }

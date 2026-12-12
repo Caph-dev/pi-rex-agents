@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { withFileLock } from "./lock.ts";
 
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ThinkingLevel = typeof THINKING_LEVELS[number];
@@ -56,7 +57,7 @@ export function defaultRexAgentsConfig(): RexAgentsConfig {
     rex: { allowOutsideRex: false },
     panes: { mode: "grouped", direction: "right", maxPerTab: 4 },
     behavior: { closeOnDone: true },
-    spawning: { maxDepth: 3 },
+    spawning: { maxDepth: 2 },
     models: {},
     warnings: [],
   };
@@ -159,14 +160,7 @@ export function loadRexAgentsConfig(options?: { agentDir?: string }): LoadedRexC
   }
 }
 
-export function writeRoleModelsConfig({ agentDir, models }: {
-  agentDir?: string;
-  models: RexAgentsConfig["models"];
-}): { path: string; config: RexAgentsConfig } {
-  const path = getRexAgentsConfigPath(agentDir);
-  const existing = readRawConfig(path);
-  if (!isObject(existing)) throw new Error(`Invalid config in ${path}: root must be an object`);
-  const raw = { ...existing, models };
+function writeRawConfigAtomic(path: string, raw: Record<string, unknown>): { path: string; config: RexAgentsConfig } {
   const config = parseRexAgentsConfig(raw, path);
   const tmp = `${path}.tmp-${randomUUID()}`;
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -177,4 +171,58 @@ export function writeRoleModelsConfig({ agentDir, models }: {
     rmSync(tmp, { force: true });
   }
   return { path, config };
+}
+
+export function writeRoleModelsConfig({ agentDir, models }: {
+  agentDir?: string;
+  models: RexAgentsConfig["models"];
+}): { path: string; config: RexAgentsConfig } {
+  const path = getRexAgentsConfigPath(agentDir);
+  const existing = readRawConfig(path);
+  if (!isObject(existing)) throw new Error(`Invalid config in ${path}: root must be an object`);
+  return writeRawConfigAtomic(path, { ...existing, models });
+}
+
+export async function updateRoleModelsConfig({
+  agentDir,
+  expectedMtimeMs,
+  updates,
+}: {
+  agentDir?: string;
+  expectedMtimeMs?: number | null;
+  updates: Record<string, string | null>;
+}): Promise<{ path: string; config: RexAgentsConfig }> {
+  const path = getRexAgentsConfigPath(agentDir);
+  return withFileLock(`${path}.lock`, () => {
+    const currentMtimeMs = statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? null;
+    if (expectedMtimeMs !== undefined && currentMtimeMs !== expectedMtimeMs) {
+      throw new Error(
+        `Config file ${path} changed on disk while /rex-init was open. Re-run /rex-init to avoid overwriting concurrent edits.`,
+      );
+    }
+    const existing = readRawConfig(path);
+    if (!isObject(existing)) throw new Error(`Invalid config in ${path}: root must be an object`);
+    const existingModels = existing.models === undefined ? {} : existing.models;
+    if (!isObject(existingModels)) throw new Error(`Invalid config in ${path}: models must be an object`);
+
+    const nextModels: Record<string, unknown> = { ...existingModels };
+    for (const [role, nextModel] of Object.entries(updates)) {
+      const current = nextModels[role];
+      if (nextModel === null) {
+        if (isObject(current)) {
+          const rest = { ...current };
+          delete rest.model;
+          if (Object.keys(rest).length > 0) nextModels[role] = rest;
+          else delete nextModels[role];
+        } else {
+          delete nextModels[role];
+        }
+      } else if (isObject(current)) {
+        nextModels[role] = { ...current, model: nextModel };
+      } else {
+        nextModels[role] = nextModel;
+      }
+    }
+    return writeRawConfigAtomic(path, { ...existing, models: nextModels });
+  });
 }

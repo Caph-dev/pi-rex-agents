@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import {
-  defaultRexAgentsConfig, getRexAgentsConfigPath, loadRexAgentsConfig, writeRoleModelsConfig, type ThinkingLevel,
+  defaultRexAgentsConfig, getRexAgentsConfigPath, loadRexAgentsConfig, parseRexAgentsConfig, writeRoleModelsConfig,
+  type ThinkingLevel,
 } from "../../src/core/config.ts";
 import { resolveModelPlan } from "../../src/core/routing.ts";
 
@@ -13,11 +14,16 @@ describe("Role model config", () => {
   beforeEach(() => { agentDir = mkdtempSync(join(tmpdir(), "rex-config-")); });
   afterEach(() => { rmSync(agentDir, { recursive: true, force: true }); });
 
-  it("loads matching defaults and leaves a missing config directory absent", () => {
-    const { warnings, ...defaults } = defaultRexAgentsConfig();
+  it("parses the minimal example cleanly, uses maxDepth 2, and leaves a missing config directory absent", () => {
+    const defaults = defaultRexAgentsConfig();
+    assert.equal(defaults.spawning.maxDepth, 2);
+    assert.deepEqual(defaults.warnings, []);
     const example = JSON.parse(readFileSync(new URL("../../config.json.example", import.meta.url), "utf8"));
-    assert.deepEqual(example, defaults);
-    assert.deepEqual(warnings, []);
+    assert.deepEqual(Object.keys(example), ["models"]);
+    const parsedExample = parseRexAgentsConfig(example, "config.json.example");
+    assert.deepEqual(parsedExample.warnings, []);
+    assert.ok(Object.keys(parsedExample.models).length >= 1);
+
     const path = getRexAgentsConfigPath(agentDir);
     assert.deepEqual(loadRexAgentsConfig({ agentDir }), { path, mtimeMs: null, error: null, config: defaultRexAgentsConfig() });
     assert.equal(existsSync(dirname(path)), false);

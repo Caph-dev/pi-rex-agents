@@ -6,3 +6,6 @@ node_modules/
 # npm auth and pack output
 .npmrc
 *.tgz
+
+# local decision logs
+.audit/

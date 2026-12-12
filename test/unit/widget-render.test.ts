@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { Theme } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { createLifecycle, markCancelRequested, markInterruptRequested, observeActivity, observeBlockInspection } from "../../src/core/lifecycle.ts";
-import type { AgentMode } from "../../src/core/mode.ts";
-import type { RunningSubagent } from "../../src/core/runtime.ts";
-import { buildWidgetHeaderLine, renderSubagentWidgetLines } from "../../src/extension/widget.ts";
+import { defaultRexAgentsConfig } from "../../src/core/config.ts";
+import {
+  createLifecycle, markCancelRequested, markInterruptRequested, markTerminalOutcome,
+  observeActivity, observeBlockInspection,
+} from "../../src/core/lifecycle.ts";
+import { PARENT_INTERACTIVE_FINISH_LINE, type AgentMode } from "../../src/core/mode.ts";
+import { createRuntimeState, type RunningSubagent } from "../../src/core/runtime.ts";
+import { buildWidgetHeaderLine, createWidgetController, renderSubagentWidgetLines } from "../../src/extension/widget.ts";
 
 const mockTheme = {
   fg: (_color: string, text: string) => text,
@@ -31,6 +35,7 @@ function makeRun(id: string, name: string, interrupted: boolean, mode: AgentMode
     blockId: "b1",
     cwd: "/tmp",
     sessionFile: "/tmp/s.jsonl",
+    exitSidecarFile: `/tmp/exit-${id}.json`,
     sentinelFile: "/tmp/s.done",
     mode,
     closeOnDone: true,
@@ -42,11 +47,14 @@ function makeRun(id: string, name: string, interrupted: boolean, mode: AgentMode
 
 describe("Widget width, statuses, and border colors", () => {
 
-  it("respects visibleWidth(line) <= width at widths 40, 80, and 120", () => {
+  it("respects visibleWidth(line) <= width and filters terminal runs from counts", () => {
+    const done = makeRun("r4", "Finished", false);
+    done.lifecycle = markTerminalOutcome(done.lifecycle, "completed", 4_000);
     const runs = [
       makeRun("r1", "VeryLongSubagentNameForAuthenticationReconnaissance", false),
       makeRun("r2", "SecondWorker", true),
       makeRun("r3", "Planner", false, "interactive"),
+      done,
     ];
 
     for (const width of [40, 80, 120]) {
@@ -58,8 +66,9 @@ describe("Widget width, statuses, and border colors", () => {
           `Line exceeded width ${width}: (${visibleWidth(line)}) "${line}"`,
         );
       }
-      assert.ok(lines[0].includes("2 active · 1 open"));
-      assert.equal(lines.some((line) => line.includes("Finish with /rex-done. The result returns to the parent.")), width >= 80);
+      assert.ok(lines[0].includes("2 active · 1 waiting"));
+      assert.equal(lines.some((line) => line.includes("Finished")), false);
+      assert.equal(lines.some((line) => line.includes(PARENT_INTERACTIVE_FINISH_LINE)), width >= 80);
     }
   });
 
@@ -75,7 +84,7 @@ describe("Widget width, statuses, and border colors", () => {
     const child = makeRun("child", "worker", false);
     child.lifecycle = observeActivity(
       createLifecycle(1_000),
-      { ts: 2_000, state: "waiting-child", toolName: "grandchildren" },
+      { ts: 2_000, state: "waiting-child" },
       2_000,
     );
 
@@ -88,32 +97,62 @@ describe("Widget width, statuses, and border colors", () => {
     }
   });
 
-  it("shows the finish line only for an interactive child", () => {
+  it("shows the parent finish hint for interactive children or task children paused waiting for user", () => {
     const interactive = renderSubagentWidgetLines(
       [makeRun("r1", "plan", false, "interactive")],
       80,
       mockTheme,
       5_000,
     ).join("\n");
-    assert.equal(interactive.includes("Finish with /rex-done. The result returns to the parent."), true);
+    assert.equal(interactive.includes(PARENT_INTERACTIVE_FINISH_LINE), true);
+
+    const pausedTask = makeRun("r2", "wt-worker", false, "task");
+    pausedTask.lifecycle = observeActivity(pausedTask.lifecycle, { ts: 3_000, state: "waiting-user" }, 3_000);
+    assert.equal(renderSubagentWidgetLines([pausedTask], 80, mockTheme, 5_000).join("\n").includes(PARENT_INTERACTIVE_FINISH_LINE), true);
+
     const task = renderSubagentWidgetLines([makeRun("r1", "scout", false)], 80, mockTheme, 5_000).join("\n");
     assert.equal(task.includes("/rex-done"), false);
   });
 
-  it("switches border color to amber (warning) when activeCount === 0", () => {
+  it("switches border color to amber (warning) when activeCount === 0 and reports stopping separately", () => {
     const activeHeader = buildWidgetHeaderLine(80, 1, 0, colorTagTheme);
     assert.ok(activeHeader.includes("<accent>"));
 
-    const openOnlyHeader = buildWidgetHeaderLine(80, 0, 2, colorTagTheme);
-    assert.ok(openOnlyHeader.includes("<warning>"));
-  });
+    const waitingOnlyHeader = buildWidgetHeaderLine(80, 0, 2, colorTagTheme);
+    assert.ok(waitingOnlyHeader.includes("<warning>"));
 
-  it("shows running details and a stopping status", () => {
     const running = makeRun("running", "scout", false);
     const stopping = makeRun("stopping", "worker", false);
     stopping.lifecycle = markCancelRequested(stopping.lifecycle, 3_000);
     const lines = renderSubagentWidgetLines([running, stopping], 80, mockTheme, 5_000);
+    assert.ok(lines[0].includes("1 active · 0 waiting · 1 stopping"));
     assert.match(lines[1], /running · bash/);
     assert.match(lines[2], /stopping…/);
+  });
+
+  it("dynamically toggles refresh timer with config and active non-terminal runs", () => {
+    const running = makeRun("running", "scout", false);
+    const runtime = createRuntimeState();
+    const config = defaultRexAgentsConfig();
+    config.status.enabled = false;
+    const widgets: unknown[] = [];
+    const ctx = { ui: { setWidget(_id: string, value: unknown) { widgets.push(value); } } } as unknown as ExtensionContext;
+    runtime.liveCtx = ctx;
+    const controller = createWidgetController({ runtime, config });
+
+    runtime.runningSubagents.set(running.id, running);
+    controller.updateWidget(ctx);
+    assert.equal(runtime.widgetInterval, null);
+    assert.equal(widgets.at(-1), undefined);
+
+    config.status.enabled = true;
+    controller.updateWidget(ctx);
+    assert.notEqual(runtime.widgetInterval, null);
+    assert.notEqual(widgets.at(-1), undefined);
+
+    runtime.runningSubagents.clear();
+    controller.updateWidget(ctx);
+    assert.equal(runtime.widgetInterval, null);
+    assert.equal(widgets.at(-1), undefined);
   });
 });

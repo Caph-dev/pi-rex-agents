@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { defaultRexAgentsConfig, getRexAgentsConfigPath, loadRexAgentsConfig } from "../../src/core/config.ts";
 import { createRuntimeState } from "../../src/core/runtime.ts";
+import { inspectParentPi } from "../../src/extension/doctor.ts";
 import { createRexAgentsExtension } from "../../src/extension/index.ts";
 
 type Hook = { event: string; handler: (...args: unknown[]) => void };
@@ -146,41 +147,78 @@ describe("Config stays usable when the file is wrong", { concurrency: false }, (
     }
   });
 
-  it("checks Rex connectivity and reports the config error or unauthenticated role models", async () => {
+  it("checks real Rex error, invalid roles, effective reasoning-clamped models, unresolved roles, and directory PI_BIN", async () => {
+    // Directory is NOT an executable Pi file
+    const dirCheck = inspectParentPi({ PI_BIN: agentDir, PATH: "" });
+    assert.equal(dirCheck.ok, false);
+    assert.match(dirCheck.text, /not an executable file/);
+
     const configPath = getRexAgentsConfigPath(agentDir);
     mkdirSync(join(agentDir, "rex-agents"), { recursive: true });
+    mkdirSync(join(agentDir, "agents"), { recursive: true });
+    writeFileSync(join(agentDir, "agents", "pinned.md"), "---\nname: pinned\nmodel: test/frontmatter-missing\n---\nBody\n");
+    writeFileSync(join(agentDir, "agents", "broken.md"), "---\nname: broken\nmode: specialist\n---\nBody\n");
     writeFileSync(configPath, JSON.stringify({ panes: { mode: "tabs" } }));
     let connected = false;
     let checks = 0;
     const { commands } = install(agentDir, {
-      async isAvailable() { checks++; return connected; },
-      setupHint: () => "Start Pi inside Rex.",
+      async checkAvailability() {
+        checks++;
+        return connected
+          ? { ok: true as const, context: { sessionId: "s1" } }
+          : { ok: false as const, error: "rex daemon connection refused" };
+      },
     });
     const doctor = commands.get("rex-doctor");
     assert.ok(doctor);
     const notices: { text: string; level: string }[] = [];
     const ctx = {
-      modelRegistry: { getAvailable: () => [{ provider: "test", id: "known" }] },
+      cwd: agentDir,
+      model: { provider: "test", id: "known" },
+      modelRegistry: {
+        getAvailable: () => [
+          { provider: "test", id: "known", reasoning: true },
+          { provider: "test", id: "plain", reasoning: false },
+        ],
+      },
       ui: { notify(text: string, level: string) { notices.push({ text, level }); } },
     };
     await doctor.handler("", ctx);
-    assert.match(notices[0].text, /Start Pi inside Rex/);
+    assert.match(notices[0].text, /rex daemon connection refused/);
     assert.match(notices[0].text, /panes\.mode/);
+    assert.match(notices[0].text, /Role file issues/);
+    assert.match(notices[0].text, /Invalid mode "specialist"/);
     assert.equal(notices[0].level, "warning");
     assert.equal(checks, 1);
 
     connected = true;
-    writeFileSync(configPath, JSON.stringify({ models: {
-      scout: "test/known", worker: { model: "test/missing" }, planner: { thinking: "high" },
-    } }));
+    writeFileSync(configPath, JSON.stringify({
+      models: {
+        scout: { model: "test/plain", thinking: "high" },
+        worker: { model: "test/missing" },
+        pinned: "test/known",
+        unusedRole: "test/ghost",
+      },
+    }));
     touch(configPath, 10);
     await doctor.handler("", ctx);
     assert.match(notices[1].text, /Rex connected/);
-    assert.match(notices[1].text, /Config parsed/);
-    assert.match(notices[1].text, /worker model test\/missing is not in the authenticated catalog/);
-    assert.doesNotMatch(notices[1].text, /scout|planner/);
+    assert.match(notices[1].text, /worker effective model test\/missing \(config\) is not in the authenticated catalog/);
+    assert.match(notices[1].text, /pinned effective model test\/frontmatter-missing \(frontmatter\) is not in the authenticated catalog/);
+    assert.match(notices[1].text, /Unused or hidden config models[\s\S]*unusedRole: test\/ghost/);
     assert.equal(notices[1].level, "warning");
-    assert.equal(checks, 2);
+
+    // Clean catalog + non-reasoning clamping shown accurately; missing parent model fails unresolved role
+    rmSync(join(agentDir, "agents", "pinned.md"));
+    rmSync(join(agentDir, "agents", "broken.md"));
+    writeFileSync(configPath, JSON.stringify({ models: { scout: { model: "test/plain", thinking: "high" } } }));
+    touch(configPath, 20);
+    await doctor.handler("", ctx);
+    assert.match(notices[2].text, /- scout: test\/plain \[off\] \(config\)/);
+
+    await doctor.handler("", { ...ctx, model: undefined });
+    assert.match(notices[3].text, /worker: no configured model and no active parent model/);
+    assert.equal(notices[3].level, "warning");
   });
 });
 

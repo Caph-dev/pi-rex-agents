@@ -26,23 +26,45 @@ export interface AgentDefinition {
   filePath: string;
 }
 
+export interface CatalogIssue {
+  roleName?: string;
+  filePath: string;
+  source: AgentSource;
+  error: string;
+}
+
 export const PARENT_ORCHESTRATION_TOOLS = ["rex_agent", "rex_agent_list", "rex_agent_stop", "rex_worktree_remove"] as const;
 
 const CORE_DIR = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_BUNDLED_AGENTS_DIR = join(CORE_DIR, "..", "..", "agents");
 
 export class InvalidAgentFileError extends Error {
-  constructor(message: string) {
+  readonly roleName?: string;
+  readonly filePath?: string;
+
+  constructor(message: string, meta?: { roleName?: string; filePath?: string }) {
     super(message);
     this.name = "InvalidAgentFileError";
+    this.roleName = meta?.roleName;
+    this.filePath = meta?.filePath;
   }
 }
 
-function parseBool(value: string): boolean | undefined {
-  const lower = value.trim().toLowerCase();
+function parseStrictBool(
+  frontmatter: Record<string, string>,
+  key: string,
+  roleName: string,
+  filePath: string,
+): boolean | undefined {
+  if (!Object.hasOwn(frontmatter, key)) return undefined;
+  const raw = frontmatter[key];
+  const lower = raw.trim().toLowerCase();
   if (lower === "true" || lower === "yes" || lower === "1") return true;
   if (lower === "false" || lower === "no" || lower === "0") return false;
-  return undefined;
+  throw new InvalidAgentFileError(
+    `Invalid boolean "${raw}" for "${key}" in ${filePath}. Expected true or false.`,
+    { roleName, filePath },
+  );
 }
 
 function stripQuotes(value: string): string {
@@ -86,37 +108,68 @@ export function parseAgentMarkdown(
   const { description, model, thinking, tools, skills, cwd } = frontmatter;
   const mode = frontmatter.mode?.trim();
   if (mode && !isAgentMode(mode)) {
-    throw new InvalidAgentFileError(`Invalid mode "${mode}" in ${filePath}. Expected task or interactive.`);
+    throw new InvalidAgentFileError(
+      `Invalid mode "${mode}" in ${filePath}. Expected task or interactive.`,
+      { roleName: name, filePath },
+    );
   }
+  const spawning = parseStrictBool(frontmatter, "spawning", name, filePath);
+  const disableModelInvocation =
+    parseStrictBool(frontmatter, "disable-model-invocation", name, filePath) ?? false;
 
   return {
     name, description, model, thinking, tools, skills, cwd, source, filePath,
     mode: isAgentMode(mode) ? mode : undefined,
     sessionMode: sessionMode === "standalone" || sessionMode === "lineage-only" || sessionMode === "fork" ? sessionMode : undefined,
     systemPromptMode: systemPromptMode === "append" || systemPromptMode === "replace" ? systemPromptMode : undefined,
-    spawning: parseBool(frontmatter.spawning ?? ""),
+    spawning,
     denyTools: frontmatter["deny-tools"],
     body: body || undefined,
-    disableModelInvocation: parseBool(frontmatter["disable-model-invocation"] ?? "") ?? false,
+    disableModelInvocation,
   };
 }
 
-function readAgentDir(dir: string, source: AgentSource): AgentDefinition[] {
-  if (!existsSync(dir)) return [];
-  const entries = readdirSync(dir, { withFileTypes: true });
-  const results: AgentDefinition[] = [];
+function readAgentDir(
+  dir: string,
+  source: AgentSource,
+): { agents: AgentDefinition[]; issues: CatalogIssue[] } {
+  if (!existsSync(dir)) return { agents: [], issues: [] };
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  } catch (error) {
+    return {
+      agents: [],
+      issues: [{
+        filePath: dir,
+        source,
+        error: `Failed to read agents directory ${dir}: ${error instanceof Error ? error.message : String(error)}`,
+      }],
+    };
+  }
+  const agents: AgentDefinition[] = [];
+  const issues: CatalogIssue[] = [];
   for (const entry of entries) {
     if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
     const fullPath = join(dir, entry.name);
     try {
       const content = readFileSync(fullPath, "utf8");
       const parsed = parseAgentMarkdown(content, fullPath, source);
-      if (parsed) results.push(parsed);
+      if (parsed) agents.push(parsed);
     } catch (error) {
-      if (error instanceof InvalidAgentFileError) throw error;
+      if (error instanceof InvalidAgentFileError) {
+        issues.push({ roleName: error.roleName ?? basename(fullPath, ".md"), filePath: fullPath, source, error: error.message });
+      } else {
+        issues.push({
+          roleName: basename(fullPath, ".md"),
+          filePath: fullPath,
+          source,
+          error: `Failed to read ${fullPath}: ${error instanceof Error ? error.message : String(error)}`,
+        });
+      }
     }
   }
-  return results;
+  return { agents, issues };
 }
 
 export interface DiscoverCatalogOptions {
@@ -125,7 +178,10 @@ export interface DiscoverCatalogOptions {
   bundledDir?: string;
 }
 
-export function discoverAllAgents(options: DiscoverCatalogOptions = {}): AgentDefinition[] {
+export function inspectAgentCatalog(options: DiscoverCatalogOptions = {}): {
+  agents: AgentDefinition[];
+  issues: CatalogIssue[];
+} {
   const cwd = options.cwd ?? process.cwd();
   const agentDir = options.agentDir ?? resolveAgentConfigDir();
   const bundledDir = options.bundledDir ?? DEFAULT_BUNDLED_AGENTS_DIR;
@@ -137,14 +193,30 @@ export function discoverAllAgents(options: DiscoverCatalogOptions = {}): AgentDe
   ];
 
   const byName = new Map<string, AgentDefinition>();
+  const blockedNames = new Set<string>();
+  const issues: CatalogIssue[] = [];
   for (const layer of layers) {
-    for (const def of readAgentDir(layer.dir, layer.source)) {
-      if (!byName.has(def.name)) {
+    const read = readAgentDir(layer.dir, layer.source);
+    for (const issue of read.issues) {
+      issues.push(issue);
+      if (issue.roleName && !byName.has(issue.roleName)) {
+        blockedNames.add(issue.roleName);
+      }
+    }
+    for (const def of read.agents) {
+      if (!byName.has(def.name) && !blockedNames.has(def.name)) {
         byName.set(def.name, def);
       }
     }
   }
-  return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+  return {
+    agents: [...byName.values()].sort((a, b) => a.name.localeCompare(b.name)),
+    issues,
+  };
+}
+
+export function discoverAllAgents(options: DiscoverCatalogOptions = {}): AgentDefinition[] {
+  return inspectAgentCatalog(options).agents;
 }
 
 export function discoverVisibleAgents(options: DiscoverCatalogOptions = {}): AgentDefinition[] {
@@ -155,8 +227,12 @@ export function loadAgentDefinition(
   agentName: string,
   options: DiscoverCatalogOptions = {},
 ): AgentDefinition | null {
-  const all = discoverAllAgents(options);
-  return all.find((def) => def.name === agentName) ?? null;
+  const { agents, issues } = inspectAgentCatalog(options);
+  const found = agents.find((def) => def.name === agentName);
+  if (found) return found;
+  const issue = issues.find((item) => item.roleName === agentName);
+  if (issue) throw new InvalidAgentFileError(issue.error, { roleName: issue.roleName, filePath: issue.filePath });
+  return null;
 }
 
 export function resolveDenyTools(agentDefs: Pick<AgentDefinition, "spawning" | "denyTools"> | null | undefined): Set<string> {
@@ -176,4 +252,3 @@ export function resolveEffectiveSessionMode(options: {
   if (options.explicitFork === false) return "standalone";
   return options.agentDefs?.sessionMode ?? "standalone";
 }
-

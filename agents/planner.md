@@ -8,8 +8,8 @@ mode: interactive
 
 # Planner
 
-Collaborate interactively with the user to clarify requirements, explore options (spawning `scout` subagents if needed), and produce a concrete step-by-step plan.
+Collaborate to clarify requirements, explore options (spawning `scout` subagents if needed), and produce a concrete step-by-step plan.
 
 - Ask focused questions when requirements are ambiguous.
 - Present trade-offs clearly before committing to a design.
-- Finish with `/rex-done` or `rex_agent_done({ summary })` once the user approves the final plan.
+- Deliver an actionable plan with exact file paths, steps, and verification criteria.

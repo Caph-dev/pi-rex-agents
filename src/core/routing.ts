@@ -1,3 +1,4 @@
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isThinkingLevel, type RexAgentsConfig, type ThinkingLevel } from "./config.ts";
 
 export interface CatalogModelEntry {
@@ -14,6 +15,23 @@ export interface ResolvedModelPlan {
   modelId: string;
   thinking: ThinkingLevel;
   source: "explicit" | "agent-frontmatter" | "config-role" | "parent";
+}
+
+export function collectAvailableModels(
+  ctx: Pick<ExtensionContext, "modelRegistry"> | undefined,
+): CatalogModelEntry[] | null {
+  try {
+    const raw = ctx?.modelRegistry?.getAvailable?.();
+    if (!raw) return null;
+    return raw.map(({ provider, id, reasoning }) => ({
+      provider,
+      id,
+      reasoning,
+      fullId: `${provider}/${id}`,
+    }));
+  } catch {
+    return null;
+  }
 }
 
 function splitProviderModel(fullId: string): { provider: string; modelId: string } {

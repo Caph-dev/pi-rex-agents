@@ -10,16 +10,22 @@ import type { ManagedWorktreeRecord, WorktreeSpec } from "./worktree.ts";
 export const REX_RESULT_MESSAGE_TYPE = "rex_agent_result";
 const RUNTIME_SYMBOL = Symbol.for("pi-rex-agents:runtime");
 
+export type DeliveryOutcome = "sent" | "held" | "suppressed";
+
 export interface RunningSubagent {
   id: string;
   name: string;
   agent?: string;
+  parentSessionId?: string;
   rexSessionId: string;
   blockId: string;
   cwd: string;
   sessionFile: string;
+  sessionLockToken?: string;
+  exitSidecarFile: string;
   sentinelFile: string;
   activityFile?: string;
+  initialSessionBytes?: number;
   mode: AgentMode;
   closeOnDone: boolean;
   accept?: AcceptSpec;
@@ -27,6 +33,11 @@ export interface RunningSubagent {
   plan?: ResolvedModelPlan;
   lifecycle: SubagentLifecycle;
   abortController: AbortController;
+  acceptAbortController?: AbortController;
+  acceptDonePromise?: Promise<void>;
+  stopFailureError?: string;
+  monitorPromise?: Promise<void>;
+  wakeMonitor?: () => void;
 }
 
 export interface SubagentResultDetails {
@@ -62,9 +73,10 @@ export interface SubagentLaunchInput {
   mode?: AgentMode;
   fork?: boolean;
   cwd?: string;
-  worktree?: WorktreeSpec | null;
-  accept?: AcceptSpec | null;
+  worktree?: WorktreeSpec;
+  accept?: AcceptSpec;
   resumeSession?: string;
+  caller?: "model" | "user";
 }
 
 export interface RunnerDependencies {
@@ -76,25 +88,42 @@ export interface RunnerDependencies {
   refreshConfig?: () => void;
 }
 
-export interface HeldDelivery { customType: string; content: string; details: unknown }
-export interface OwnedAgentsWindow { sessionId: string; blocks: string[] }
+export interface HeldDelivery {
+  customType: string;
+  content: string;
+  details: unknown;
+  targetSessionId?: string;
+}
+
+export interface OwnedAgentsWindow {
+  sessionId: string;
+  blocks: string[];
+}
 
 export interface RuntimeState {
   runningSubagents: Map<string, RunningSubagent>;
+  pendingSessionPaths: Set<string>;
   heldDeliveries: HeldDelivery[];
   agentsWindows: Map<string, OwnedAgentsWindow>;
   placementTail: Promise<void>;
   widgetInterval: ReturnType<typeof setInterval> | null;
+  sessionEpoch: number;
   liveApi?: ExtensionAPI;
   liveCtx?: ExtensionContext;
+  liveSessionId?: string;
   onWidgetChange?: () => void;
   sessionSwitching?: boolean;
 }
 
 export function createRuntimeState(): RuntimeState {
   return {
-    runningSubagents: new Map(), heldDeliveries: [], agentsWindows: new Map(),
-    placementTail: Promise.resolve(), widgetInterval: null,
+    runningSubagents: new Map(),
+    pendingSessionPaths: new Set(),
+    heldDeliveries: [],
+    agentsWindows: new Map(),
+    placementTail: Promise.resolve(),
+    widgetInterval: null,
+    sessionEpoch: 0,
   };
 }
 
@@ -109,48 +138,101 @@ export function getCurrentDepth(): number {
 }
 
 export function hasActiveChildren(runtime = getSharedRuntimeState()): boolean {
-  return [...runtime.runningSubagents.values()].some((run) => run.lifecycle.delivery === "pending");
+  return [...runtime.runningSubagents.values()].some((run) => !run.lifecycle.terminalOutcome);
 }
 
 export function shouldPreserveOnShutdown(reason: string | undefined): boolean {
-  return reason === "reload" || reason === "new" || reason === "resume" || reason === "fork";
+  return reason === "reload";
 }
 
-export function cleanupRuntimeOnShutdown(reason: string | undefined, runtime = getSharedRuntimeState()): void {
+export function matchesTargetSession(liveSessionId: string | undefined, targetSessionId: string | undefined): boolean {
+  if (targetSessionId === undefined) return liveSessionId === undefined;
+  return liveSessionId === targetSessionId;
+}
+
+const SHUTDOWN_ACCEPT_WAIT_MS = 2_000;
+
+export function cleanupRuntimeOnShutdown(reason: string | undefined, runtime = getSharedRuntimeState()): Promise<void> {
   if (runtime.widgetInterval) clearInterval(runtime.widgetInterval);
   runtime.widgetInterval = null;
   runtime.liveApi = runtime.liveCtx = runtime.onWidgetChange = undefined;
   runtime.sessionSwitching = shouldPreserveOnShutdown(reason);
-  if (runtime.sessionSwitching) return;
+  if (runtime.sessionSwitching) return Promise.resolve();
+  runtime.sessionEpoch += 1;
+  runtime.liveSessionId = undefined;
+  const acceptWaits: Promise<void>[] = [];
   for (const run of runtime.runningSubagents.values()) {
     run.lifecycle.delivery = "suppressed";
+    if (run.acceptDonePromise) acceptWaits.push(run.acceptDonePromise);
+    run.acceptAbortController?.abort();
     run.abortController.abort();
   }
   runtime.runningSubagents.clear();
   runtime.heldDeliveries.length = 0;
   runtime.agentsWindows.clear();
+  if (acceptWaits.length === 0) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, SHUTDOWN_ACCEPT_WAIT_MS);
+    timer.unref?.();
+    Promise.allSettled(acceptWaits).finally(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
 }
 
-export function flushHeldDeliveries(runtime = getSharedRuntimeState()): void {
+export function flushHeldDeliveries(runtime = getSharedRuntimeState(), currentSessionId?: string): void {
+  if (currentSessionId !== undefined && runtime.liveSessionId !== undefined && runtime.liveSessionId !== currentSessionId) {
+    runtime.sessionEpoch += 1;
+  }
+  if (currentSessionId !== undefined) {
+    runtime.liveSessionId = currentSessionId;
+    for (const [id, run] of runtime.runningSubagents) {
+      if (run.parentSessionId && run.parentSessionId !== currentSessionId) {
+        run.lifecycle.delivery = "suppressed";
+        run.acceptAbortController?.abort();
+        run.abortController.abort();
+        runtime.runningSubagents.delete(id);
+      }
+    }
+  }
   runtime.sessionSwitching = false;
   if (!runtime.liveApi) return;
   for (const item of runtime.heldDeliveries.splice(0)) {
-    deliverCustomMessage(runtime, item.customType, item.content, item.details);
+    if (!matchesTargetSession(runtime.liveSessionId, item.targetSessionId)) continue;
+    deliverCustomMessage(runtime, item.customType, item.content, item.details, item.targetSessionId);
   }
 }
 
-export function deliverCustomMessage(runtime: RuntimeState, customType: string, content: string, details: unknown): void {
+export function deliverCustomMessage(
+  runtime: RuntimeState,
+  customType: string,
+  content: string,
+  details: unknown,
+  targetSessionId?: string,
+): DeliveryOutcome {
   if (runtime.liveApi && !runtime.sessionSwitching) {
+    if (!matchesTargetSession(runtime.liveSessionId, targetSessionId)) {
+      return "suppressed";
+    }
     try {
       const idle = runtime.liveCtx?.isIdle?.() ?? true;
-      runtime.liveApi.sendMessage({ customType, content, display: true, details },
-        idle ? { triggerTurn: true } : { triggerTurn: true, deliverAs: "steer" });
-      return;
+      runtime.liveApi.sendMessage(
+        { customType, content, display: true, details },
+        idle ? { triggerTurn: true } : { triggerTurn: true, deliverAs: "steer" },
+      );
+      return "sent";
     } catch {
-      // Keep the result for the next available parent session.
+      // Keep the result for the next reload of the same parent session.
     }
   }
-  runtime.heldDeliveries.push({ customType, content, details });
+  runtime.heldDeliveries.push({
+    customType,
+    content,
+    details,
+    ...(targetSessionId ? { targetSessionId } : {}),
+  });
+  return "held";
 }
 
 export function resolveRunTarget(runtime: RuntimeState, target: { id?: string; name?: string }): RunningSubagent {

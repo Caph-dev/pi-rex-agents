@@ -1,8 +1,6 @@
 {
-  "status": { "enabled": true },
-  "rex": { "allowOutsideRex": false },
-  "panes": { "mode": "grouped", "direction": "right", "maxPerTab": 4 },
-  "behavior": { "closeOnDone": true },
-  "spawning": { "maxDepth": 3 },
-  "models": {}
+  "models": {
+    "scout": "provider/fast-model",
+    "worker": "provider/coding-model"
+  }
 }

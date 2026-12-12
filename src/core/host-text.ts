@@ -3,31 +3,12 @@ const UNSAFE_HOST_CHAR = /[\p{Cc}\u2028\u2029\p{Bidi_Control}]/gu;
 const SHELL_SAFE_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
 
 export const HOST_VALUE_CHARS = 200;
-export const HOST_PATH_CHARS = 1_000;
 export const HOST_RESULT_CHARS = 16_000;
+
+export const PI_MISSING_HINT = "Install pi or set PI_BIN=/path/to/pi before starting Pi.";
 
 function escapeChar(char: string): string {
   return `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`;
-}
-
-export const NEXT_STEP_PI_BIN = 'export PI_BIN="$(command -v pi)"';
-export const NEXT_STEP_UNSET_PI_BIN = "unset PI_BIN";
-export const NEXT_STEP_DOCTOR = "/rex-doctor";
-
-export function appendNextStep(message: string, step: string): string {
-  const body = message.replace(/\s+$/, "");
-  const last = body.split("\n").at(-1) ?? "";
-  if (isNextStepLine(last)) return body;
-  return `${body}\n${step}`;
-}
-
-function isNextStepLine(line: string): boolean {
-  return (
-    line.startsWith("cd ") ||
-    line.startsWith("export PI_BIN=") ||
-    line === NEXT_STEP_UNSET_PI_BIN ||
-    line === NEXT_STEP_DOCTOR
-  );
 }
 
 export function shellQuote(value: string): string {

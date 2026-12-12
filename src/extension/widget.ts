@@ -3,7 +3,7 @@ import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { RexAgentsConfig } from "../core/config.ts";
 import { oneLine } from "../core/host-text.ts";
 import { projectLifecycle, type LifecycleProjection } from "../core/lifecycle.ts";
-import { INTERACTIVE_FINISH_LINE } from "../core/mode.ts";
+import { PARENT_INTERACTIVE_FINISH_LINE } from "../core/mode.ts";
 import type { RunningSubagent, RuntimeState } from "../core/runtime.ts";
 
 export const REX_WIDGET_ID = "rex-agents";
@@ -26,10 +26,18 @@ export function formatShortDuration(ms: number): string {
   return `${hrs}h`;
 }
 
-export function buildWidgetHeaderLine(width: number, activeCount: number, openCount: number, theme: Theme): string {
+export function buildWidgetHeaderLine(
+  width: number,
+  activeCount: number,
+  waitingCount: number,
+  theme: Theme,
+  stoppingCount = 0,
+): string {
   const color = activeCount === 0 ? "warning" : "accent";
   const title = " Rex Agents ";
-  const summary = ` ${activeCount} active · ${openCount} open `;
+  const parts = [`${activeCount} active`, `${waitingCount} waiting`];
+  if (stoppingCount > 0) parts.push(`${stoppingCount} stopping`);
+  const summary = ` ${parts.join(" · ")} `;
   const fill = width - visibleWidth(`╭─${title}${summary}─╮`);
   if (fill < 1) return truncateToWidth(theme.fg(color, `╭─${title}${summary}╮`), width, "…");
   return theme.fg(color, `╭─${title}${"─".repeat(fill)}`) + theme.fg("muted", summary) + theme.fg(color, "─╮");
@@ -51,14 +59,16 @@ export function renderSubagentWidgetLines(
   theme: Theme,
   now = Date.now(),
 ): string[] {
-  if (subagents.length === 0 || width < 10) return [];
+  const live = subagents.filter((run) => !run.lifecycle.terminalOutcome);
+  if (live.length === 0 || width < 10) return [];
 
-  const rows = subagents.map((run) => ({ run, proj: projectLifecycle(run.lifecycle, now) }));
+  const rows = live.map((run) => ({ run, proj: projectLifecycle(run.lifecycle, now) }));
   const activeCount = rows.filter(({ proj }) => proj.isActive).length;
-  const openCount = rows.length - activeCount;
+  const stoppingCount = rows.filter(({ proj }) => proj.status === "stopping").length;
+  const waitingCount = rows.length - activeCount - stoppingCount;
 
   const borderColor = activeCount === 0 ? "warning" : "accent";
-  const lines: string[] = [buildWidgetHeaderLine(width, activeCount, openCount, theme)];
+  const lines: string[] = [buildWidgetHeaderLine(width, activeCount, waitingCount, theme, stoppingCount)];
   const innerWidth = width - 4;
   const wrap = (text: string) => {
     const inner = truncateToWidth(text, innerWidth, "…");
@@ -86,8 +96,8 @@ export function renderSubagentWidgetLines(
     lines.push(wrap(rowInner));
   }
 
-  if (subagents.some((run) => run.mode === "interactive")) {
-    lines.push(wrap(INTERACTIVE_FINISH_LINE));
+  if (rows.some(({ run, proj }) => run.mode === "interactive" || proj.detail === "waiting for you")) {
+    lines.push(wrap(PARENT_INTERACTIVE_FINISH_LINE));
   }
   lines.push(theme.fg(borderColor, `╰${"─".repeat(width - 2)}╯`));
   return lines;
@@ -99,13 +109,37 @@ export function createWidgetController(options: {
 }) {
   const { runtime, config } = options;
 
+  const liveRuns = () => [...runtime.runningSubagents.values()].filter((run) => !run.lifecycle.terminalOutcome);
+
+  const stopRefresh = () => {
+    if (runtime.widgetInterval) clearInterval(runtime.widgetInterval);
+    runtime.widgetInterval = null;
+  };
+
+  const ensureRefresh = (ctx: ExtensionContext) => {
+    if (runtime.widgetInterval) return;
+    runtime.widgetInterval = setInterval(() => {
+      if (!config.status.enabled || liveRuns().length === 0) {
+        stopRefresh();
+        return;
+      }
+      updateWidget(runtime.liveCtx ?? ctx);
+    }, 1000);
+    runtime.widgetInterval.unref?.();
+  };
+
   const updateWidget = (ctx: ExtensionContext | undefined = runtime.liveCtx) => {
-    if (!ctx?.ui) return;
-    if (!config.status.enabled || runtime.runningSubagents.size === 0) {
+    const items = liveRuns();
+    if (!ctx?.ui) {
+      if (items.length === 0) stopRefresh();
+      return;
+    }
+    if (!config.status.enabled || items.length === 0) {
+      stopRefresh();
       ctx.ui.setWidget(REX_WIDGET_ID, undefined);
       return;
     }
-    const items = [...runtime.runningSubagents.values()];
+    ensureRefresh(ctx);
     ctx.ui.setWidget(REX_WIDGET_ID, (_tui, theme) => ({
       render(width: number) {
         return renderSubagentWidgetLines(items, width, theme, Date.now());
@@ -114,15 +148,5 @@ export function createWidgetController(options: {
     }));
   };
 
-  const startRefresh = (ctx: ExtensionContext) => {
-    if (runtime.widgetInterval) clearInterval(runtime.widgetInterval);
-    runtime.widgetInterval = null;
-    if (!config.status.enabled) return;
-    runtime.widgetInterval = setInterval(() => {
-      if (runtime.runningSubagents.size > 0) updateWidget(runtime.liveCtx ?? ctx);
-    }, 1000);
-    runtime.widgetInterval.unref?.();
-  };
-
-  return { updateWidget, startRefresh };
+  return { updateWidget };
 }

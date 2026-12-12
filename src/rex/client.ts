@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 
 export type RexErrorKind =
-  | "not_found" | "session_not_found" | "conflict" | "bad_request"
+  | "block_not_found" | "session_not_found" | "not_found" | "conflict" | "bad_request"
   | "timeout" | "aborted" | "unavailable" | "error";
 
 export interface RexExecOptions {
@@ -24,17 +24,24 @@ export class RexCliError extends Error {
   readonly kind: RexErrorKind;
   readonly exitCode: number | null;
   readonly stderr: string;
+  readonly partialSessionId?: string;
 
   constructor(
     message: string,
     kind: RexErrorKind,
-    { exitCode = null, stderr = "", cause }: { exitCode?: number | null; stderr?: string; cause?: unknown } = {},
+    {
+      exitCode = null,
+      stderr = "",
+      cause,
+      partialSessionId,
+    }: { exitCode?: number | null; stderr?: string; cause?: unknown; partialSessionId?: string } = {},
   ) {
     super(message, { cause });
     this.name = "RexCliError";
     this.kind = kind;
     this.exitCode = exitCode;
     this.stderr = stderr;
+    this.partialSessionId = partialSessionId;
   }
 }
 
@@ -43,13 +50,39 @@ export function getRexBin(): string {
 }
 
 export function classifyRexErrorText(text: string): RexErrorKind {
-  if (/session_not_found|session not found|no such session/i.test(text)) return "session_not_found";
-  if (/enoent|connection refused|no server|could not connect/i.test(text)) return "unavailable";
-  if (/not_found|not found|no matching (block|window)|no such block|unknown (block|session)/i.test(text)) {
+  const trimmed = text.trim();
+  if (!trimmed) return "error";
+  if (/\benoent\b|connection refused|no server|could not connect/i.test(trimmed)) return "unavailable";
+  if (/^\s*(?:error:\s*)?(?:bad_request|invalid_request|invalid_argument)\b/i.test(trimmed)) return "bad_request";
+  if (/^\s*(?:error:\s*)?conflict\b/i.test(trimmed)) return "conflict";
+
+  // Never mistake RPC method / CLI command / option errors for missing sessions or blocks.
+  if (
+    /\b(method|command|subcommand|option)\b[^\n]*\b(not[_\s]+found|unknown|unsupported|not[_\s]+implemented)\b|\b(unknown|unsupported|no\s+(?:such|matching))[_\s]+(?:rpc[_\s]+)?(?:session|block)?[_\s]*(method|command|subcommand|option)\b|\bunknown\s+session\.[a-z0-9_.-]+|\bnot[_\s]+implemented\b/i.test(
+      trimmed,
+    )
+  ) {
+    return "error";
+  }
+  if (
+    /\bsession_not_found\b|\bsession\s+not\s+found\b|\bno\s+(?:such|matching)\s+session\b|\bunknown\s+session(?:\s*:\s*|\s+)(?![a-z]+\s*:)/i.test(
+      trimmed,
+    )
+  ) {
+    return "session_not_found";
+  }
+  if (
+    /\bblock_not_found\b|\bblock\s+not\s+found\b|\bno\s+(?:such|matching)\s+block\b|\bunknown\s+block(?:\s*:\s*|\s+)(?![a-z]+\s*:)/i.test(
+      trimmed,
+    )
+  ) {
+    return "block_not_found";
+  }
+  if (/\bwindow_not_found\b|\bwindow\s+not\s+found\b|\bno\s+(?:such|matching)\s+window\b|\bnot_found\b/i.test(trimmed)) {
     return "not_found";
   }
-  if (/conflict/i.test(text)) return "conflict";
-  if (/bad_request/i.test(text)) return "bad_request";
+  if (/\bconflict\b/i.test(trimmed)) return "conflict";
+  if (/\bbad_request\b/i.test(trimmed)) return "bad_request";
   return "error";
 }
 
@@ -226,7 +259,7 @@ export async function inspectRexBlock(
       ...(typeof info.foreground?.name === "string" ? { foregroundName: info.foreground.name } : {}),
     };
   } catch (error) {
-    if (error instanceof RexCliError && (error.kind === "not_found" || error.kind === "session_not_found")) {
+    if (error instanceof RexCliError && (error.kind === "block_not_found" || error.kind === "session_not_found")) {
       return { kind: "missing" };
     }
     return { kind: "unavailable", error: error instanceof Error ? error.message : String(error) };

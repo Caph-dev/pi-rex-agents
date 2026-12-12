@@ -77,7 +77,7 @@ export function renderToolTextResult(
 }
 
 export function renderRexAgentCall(
-  args: { name?: string; agent?: string; model?: string; worktree?: { branch?: string } | null; resumeSession?: string },
+  args: { name?: string; agent?: string; model?: string; worktree?: { branch?: string }; resumeSession?: string },
   theme: Theme,
 ): Text {
   const label = oneLine(args.name ?? (args.resumeSession ? "Resume" : "rex-agent"));

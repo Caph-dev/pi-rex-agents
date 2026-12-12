@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import type { PanePlacementMode, PaneSplitDirection, RexAgentsConfig } from "../core/config.ts";
-import { NEXT_STEP_DOCTOR, appendNextStep, shellQuote } from "../core/host-text.ts";
+import type { PaneSplitDirection, RexAgentsConfig } from "../core/config.ts";
+import { shellQuote } from "../core/host-text.ts";
 import { getSharedRuntimeState, type RuntimeState } from "../core/runtime.ts";
 import { inspectRexBlock, RexCliError, RexClient, type BlockInspection } from "./client.ts";
 
@@ -12,14 +12,20 @@ export interface SurfaceContext {
   parentBlockId?: string;
 }
 
+export type SurfaceAvailability =
+  | { ok: true; context: SurfaceContext }
+  | { ok: false; error: string };
+
+export type SessionBlocksInspection =
+  | { ok: true; blocks: Array<{ blockId: string; inspection: BlockInspection }> }
+  | { ok: false; error: string };
+
 export interface SurfaceLaunchOptions {
   name: string;
   cwd: string;
   scriptPath: string;
   scriptPreamble: string;
   command: string;
-  placement?: PanePlacementMode;
-  splitDirection?: PaneSplitDirection;
   sessionLabel?: string;
   worktreeSession?: boolean;
   signal?: AbortSignal;
@@ -65,8 +71,21 @@ function blockLayout({ name, cwd, scriptPath }: SurfaceLaunchOptions) {
   };
 }
 
-function isMissing(error: unknown): boolean {
-  return error instanceof RexCliError && (error.kind === "not_found" || error.kind === "session_not_found");
+function isMissingBlock(error: unknown): boolean {
+  return error instanceof RexCliError && (error.kind === "block_not_found" || error.kind === "session_not_found");
+}
+
+function isMissingSession(error: unknown): boolean {
+  return error instanceof RexCliError && error.kind === "session_not_found";
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+function extractFirstBlockId(blockIds: unknown): string | undefined {
+  if (!Array.isArray(blockIds)) return undefined;
+  return nonEmptyString(blockIds[0]);
 }
 
 export class RexSurfaceProvider {
@@ -92,11 +111,19 @@ export class RexSurfaceProvider {
     return next;
   }
 
-  async resolveContext(signal?: AbortSignal): Promise<SurfaceContext> {
+  private assertInsideRexAllowed(): string | undefined {
     const envBlock = process.env.REX_BLOCK?.trim();
     if (!envBlock && !this.allowOutsideRex) {
-      throw new RexCliError("Not running inside Rex (REX_BLOCK is unset). Start Pi inside Rex or set rex.allowOutsideRex=true.", "unavailable");
+      throw new RexCliError(
+        "Not running inside Rex (REX_BLOCK is unset). Start Pi inside Rex or set rex.allowOutsideRex=true.",
+        "unavailable",
+      );
     }
+    return envBlock;
+  }
+
+  async resolveContext(signal?: AbortSignal): Promise<SurfaceContext> {
+    const envBlock = this.assertInsideRexAllowed();
     const options = { ...CONTROL_OPTIONS, signal };
     const whoami = await this.client.whoami(options);
     if (whoami.session_id) return { sessionId: whoami.session_id, parentBlockId: envBlock || whoami.block_id };
@@ -108,77 +135,111 @@ export class RexSurfaceProvider {
     return { sessionId: first.session_id };
   }
 
-  async isAvailable(): Promise<boolean> {
-    try {
-      await this.resolveContext();
-      return true;
-    } catch {
-      return false;
+  async preflight(worktreeSession = false, signal?: AbortSignal): Promise<void> {
+    this.assertInsideRexAllowed();
+    if (worktreeSession) {
+      await this.client.listSessions({ ...CONTROL_OPTIONS, signal });
+      return;
     }
+    await this.resolveContext(signal);
   }
 
-  setupHint(): string {
-    return "Start Pi inside a Rex terminal (or set rex.allowOutsideRex=true in ~/.pi/agent/rex-agents/config.json with a running Rex server).";
+  async checkAvailability(signal?: AbortSignal): Promise<SurfaceAvailability> {
+    try {
+      const context = await this.resolveContext(signal);
+      return { ok: true, context };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
   }
 
   async launchSurface(options: SurfaceLaunchOptions, panes: PaneConfig): Promise<LaunchedSurface> {
     try {
       const worktreeSession = Boolean(options.worktreeSession);
+      this.assertInsideRexAllowed();
       writeChildLaunchScript({ ...options, unsetOsc7577: !worktreeSession });
       if (worktreeSession) return await this.enqueuePlacement(options.signal, () => this.createWorktreeSession(options));
       const ctx = await this.resolveContext(options.signal);
-      const mode = options.placement ?? panes.mode;
       return await this.enqueuePlacement(options.signal, () => {
-        if (mode === "grouped") return this.createGroupedBlock(ctx.sessionId, options, panes);
-        if (mode === "split" && ctx.parentBlockId) {
-          return this.createSplitBlock(ctx.sessionId, ctx.parentBlockId, options.splitDirection ?? panes.direction, options);
+        if (panes.mode === "grouped") return this.createGroupedBlock(ctx.sessionId, options, panes);
+        if (panes.mode === "split" && ctx.parentBlockId) {
+          return this.createSplitBlock(ctx.sessionId, ctx.parentBlockId, panes.direction, options);
         }
         return this.createWindowBlock(ctx.sessionId, options.name, options);
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      throw new Error(appendNextStep(message, NEXT_STEP_DOCTOR), { cause: error });
+      throw new Error(`${message}\nRun /rex-doctor to diagnose.`, { cause: error });
     }
   }
 
   private async createWorktreeSession(options: SurfaceLaunchOptions): Promise<LaunchedSurface> {
-    const created = await this.client.apiCall<{
-      session_id: string;
-      initial_windows?: Array<{ window_id: string; block_ids: string[] }>;
-    }>(undefined, "session.create", {
+    if (options.signal?.aborted) {
+      throw new RexCliError("Surface creation aborted", "aborted", { cause: options.signal.reason });
+    }
+    const created: unknown = await this.client.apiCall(undefined, "session.create", {
       label: (options.sessionLabel || options.name || "worktree").slice(0, 128),
       initial_windows: [{ window_label: options.name.slice(0, 128), layout: blockLayout(options) }],
     }, { signal: options.signal });
-    const win = created.initial_windows?.[0];
-    const blockId = win?.block_ids?.[0];
-    if (!created.session_id || !win?.window_id || !blockId) {
-      throw new RexCliError("Rex session.create returned incomplete IDs", "error");
+    const rec = created && typeof created === "object" && !Array.isArray(created)
+      ? (created as { session_id?: unknown; initial_windows?: unknown })
+      : undefined;
+    const sessionId = nonEmptyString(rec?.session_id);
+    const firstWin = Array.isArray(rec?.initial_windows) && rec.initial_windows[0] && typeof rec.initial_windows[0] === "object"
+      ? (rec.initial_windows[0] as { window_id?: unknown; block_ids?: unknown })
+      : undefined;
+    const windowId = nonEmptyString(firstWin?.window_id) ?? "";
+    const blockId = extractFirstBlockId(firstWin?.block_ids);
+    if (sessionId && blockId) {
+      return { sessionId, windowId, blockId, worktreeSession: true };
     }
-    return { sessionId: created.session_id, windowId: win.window_id, blockId, worktreeSession: true };
+    // Never blindly killSession on partial create responses: preserve any returned session_id so
+    // callers can retain and inspect all blocks before any destructive action.
+    const detail = sessionId
+      ? `Rex session.create returned incomplete IDs (session=${sessionId}, missing block_id)`
+      : "Rex session.create returned incomplete IDs";
+    throw new RexCliError(detail, "error", { partialSessionId: sessionId });
   }
 
   private async createWindowBlock(sessionId: string, label: string, options: SurfaceLaunchOptions): Promise<LaunchedSurface> {
-    const created = await this.client.apiCall<{ window_id: string; block_ids: string[] }>(sessionId, "session.new_window", {
+    if (options.signal?.aborted) {
+      throw new RexCliError("Surface creation aborted", "aborted", { cause: options.signal.reason });
+    }
+    const created: unknown = await this.client.apiCall(sessionId, "session.new_window", {
       session_id: sessionId, window_label: label.slice(0, 128), focus: false, layout: blockLayout(options),
     }, { signal: options.signal });
-    const blockId = created.block_ids?.[0];
-    if (!created.window_id || !blockId) throw new RexCliError("Rex session.new_window returned incomplete IDs", "error");
-    return { sessionId, windowId: created.window_id, blockId, worktreeSession: false };
+    const rec = created && typeof created === "object" && !Array.isArray(created)
+      ? (created as { window_id?: unknown; block_ids?: unknown })
+      : undefined;
+    const blockId = extractFirstBlockId(rec?.block_ids);
+    if (!blockId) throw new RexCliError("Rex session.new_window returned incomplete IDs", "error");
+    return { sessionId, windowId: nonEmptyString(rec?.window_id) ?? "", blockId, worktreeSession: false };
   }
 
   private async createSplitBlock(
     sessionId: string, anchorId: string, direction: PaneSplitDirection, options: SurfaceLaunchOptions, windowId?: string,
   ): Promise<LaunchedSurface> {
-    const created = await this.client.apiCall<{ block_ids: string[] }>(sessionId, "session.new_split", {
+    if (options.signal?.aborted) {
+      throw new RexCliError("Surface creation aborted", "aborted", { cause: options.signal.reason });
+    }
+    const created: unknown = await this.client.apiCall(sessionId, "session.new_split", {
       session_id: sessionId, anchor_id: anchorId, direction: direction === "down" ? "vertical" : "horizontal",
       side: "after", focus: false, layout: blockLayout(options),
     }, { signal: options.signal });
-    const blockId = created.block_ids?.[0];
+    const rec = created && typeof created === "object" && !Array.isArray(created)
+      ? (created as { block_ids?: unknown })
+      : undefined;
+    const blockId = extractFirstBlockId(rec?.block_ids);
     if (!blockId) throw new RexCliError("Rex session.new_split returned no block ID", "error");
     if (!windowId) {
-      const view = await this.client.sessionView(sessionId, { ...CONTROL_OPTIONS, signal: options.signal });
-      windowId = view.windows.find((win) => win.layers?.some((layer) =>
-        layer.blocks?.some((block) => block.block_id === blockId)))?.window_id ?? "";
+      try {
+        const view = await this.client.sessionView(sessionId, { ...CONTROL_OPTIONS, signal: options.signal });
+        windowId = view.windows?.find((win) => win.layers?.some((layer) =>
+          layer.blocks?.some((block) => block.block_id === blockId)))?.window_id ?? "";
+      } catch {
+        // Non-critical metadata lookup must not discard an already-created Rex block.
+        windowId = "";
+      }
     }
     return { sessionId, windowId, blockId, worktreeSession: false };
   }
@@ -188,7 +249,7 @@ export class RexSurfaceProvider {
     const windows = this.state.agentsWindows;
     for (const [windowId, owned] of windows) {
       if (owned.sessionId !== sessionId) continue;
-      const win = view.windows.find((entry) => entry.window_id === windowId);
+      const win = view.windows?.find((entry) => entry.window_id === windowId);
       const live = new Set(win?.layers?.flatMap((layer) => layer.blocks?.map((block) => block.block_id) ?? []));
       owned.blocks = owned.blocks.filter((id) => live.has(id));
       const anchor = owned.blocks.at(-1);
@@ -199,17 +260,64 @@ export class RexSurfaceProvider {
         owned.blocks.push(launched.blockId);
         return launched;
       } catch (error) {
-        if (!(error instanceof RexCliError && error.kind === "not_found")) throw error;
+        if (!(error instanceof RexCliError && (error.kind === "block_not_found" || error.kind === "not_found"))) throw error;
         windows.delete(windowId);
       }
     }
     const launched = await this.createWindowBlock(sessionId, "Agents", options);
-    windows.set(launched.windowId, { sessionId, blocks: [launched.blockId] });
+    if (launched.windowId) {
+      windows.set(launched.windowId, { sessionId, blocks: [launched.blockId] });
+    }
     return launched;
   }
 
   inspectBlock(sessionId: string | undefined, blockId: string, signal?: AbortSignal): Promise<BlockInspection> {
     return inspectRexBlock(this.client, sessionId, blockId, { signal });
+  }
+
+  async inspectSessionBlocks(sessionId: string, signal?: AbortSignal): Promise<SessionBlocksInspection> {
+    let view: unknown;
+    try {
+      view = await this.client.sessionView(sessionId, { ...CONTROL_OPTIONS, signal });
+    } catch (error) {
+      if (isMissingSession(error)) return { ok: true, blocks: [] };
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+    if (!view || typeof view !== "object" || !Array.isArray((view as { windows?: unknown }).windows)) {
+      return { ok: false, error: `Invalid session.view response for ${sessionId}: missing windows array.` };
+    }
+    const viewSessionId = (view as { session_id?: unknown }).session_id;
+    if (viewSessionId !== undefined && viewSessionId !== sessionId) {
+      return {
+        ok: false,
+        error: `Invalid session.view response: expected session ${sessionId}, got ${String(viewSessionId)}.`,
+      };
+    }
+    const blockIds = new Set<string>();
+    for (const win of (view as { windows: unknown[] }).windows) {
+      if (!win || typeof win !== "object" || !Array.isArray((win as { layers?: unknown }).layers)) {
+        return { ok: false, error: `Invalid session.view response for ${sessionId}: malformed window entry.` };
+      }
+      for (const layer of (win as { layers: unknown[] }).layers) {
+        if (!layer || typeof layer !== "object" || !Array.isArray((layer as { blocks?: unknown }).blocks)) {
+          return { ok: false, error: `Invalid session.view response for ${sessionId}: malformed layer entry.` };
+        }
+        for (const block of (layer as { blocks: unknown[] }).blocks) {
+          const bid = block && typeof block === "object" ? (block as { block_id?: unknown }).block_id : undefined;
+          if (typeof bid !== "string" || !bid.trim()) {
+            return { ok: false, error: `Invalid session.view response for ${sessionId}: malformed block entry.` };
+          }
+          blockIds.add(bid);
+        }
+      }
+    }
+    const blocks = await Promise.all(
+      [...blockIds].map(async (blockId) => ({
+        blockId,
+        inspection: await this.inspectBlock(sessionId, blockId, signal),
+      })),
+    );
+    return { ok: true, blocks };
   }
 
   readScreen(sessionId: string | undefined, blockId: string, lines = 40): Promise<string> {
@@ -232,7 +340,7 @@ export class RexSurfaceProvider {
     try {
       await this.client.closeBlock(sessionId, blockId, CONTROL_OPTIONS);
     } catch (error) {
-      if (!isMissing(error)) throw error;
+      if (!isMissingBlock(error)) throw error;
     }
   }
 
@@ -240,7 +348,7 @@ export class RexSurfaceProvider {
     try {
       await this.client.killSession(sessionId, CONTROL_OPTIONS);
     } catch (error) {
-      if (!isMissing(error)) throw error;
+      if (!isMissingSession(error)) throw error;
     }
   }
 }

@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { buildPiCommand, type PiCommandOptions } from "../../src/core/pi-command.ts";
+import { buildPiCommand, resolvePiBin, type PiCommandOptions } from "../../src/core/pi-command.ts";
 import { readLaunchPolicy, seedChildSessionFile, writeLaunchPolicy } from "../../src/core/session.ts";
 import { writeChildLaunchScript } from "../../src/rex/surface.ts";
 
@@ -58,12 +58,12 @@ describe("buildPiCommand", () => {
       thinking: "high",
       tools: " read, bash , read, rex_agent_ping ",
       denyTools: new Set(["rex_agent", "edit"]),
-      spawningDenied: true,
       worktree: false,
       agent: "reviewer",
       identity: "Review the changes.",
       prompt: "Check the loader.\n\nReport the results.",
       acceptCommand: "npm run check",
+      acceptTimeoutMs: 45_000,
     };
   }
 
@@ -98,7 +98,7 @@ describe("buildPiCommand", () => {
     assert.equal(readFileSync(arg.slice(1), "utf8"), prompt);
   }
 
-  it("launches a task with standard flags, control tools, skills and prompt artifacts", () => {
+  it("launches a task with skills expanded BEFORE the task prompt and sets PI_REX_AGENT_PRELUDE_TURNS", () => {
     const options = { ...launchOptions(), skills: " review, , verify " };
     const { built, args, childEnv, stdout } = runScript(options);
     assert.equal(childEnv.PI_REX_AGENT_MODE, "task");
@@ -108,28 +108,46 @@ describe("buildPiCommand", () => {
     assert.equal(option(args, "--model"), options.model);
     assert.equal(option(args, "--thinking"), "high");
     assert.equal(readFileSync(option(args, "--append-system-prompt")!, "utf8"), options.identity);
-    assert.deepEqual(args.slice(-4, -1), ["", "/skill:review", "/skill:verify"]);
-    assertPrompt(args, options.artifactDir, options.prompt);
+    assert.deepEqual(args.slice(-2), ["/skill:review", `/skill:verify ${options.prompt}`]);
+    assert.equal(args.some((item) => item.startsWith("@")), false);
+    assert.equal(childEnv.PI_REX_AGENT_PRELUDE_TURNS, "1");
+    assert.equal(childEnv.PI_REX_AGENT_ACCEPT_TIMEOUT_MS, "45000");
+    assert.equal(built.exitSidecarFile, join(options.artifactDir, "exit-run-1.json"));
+    assert.equal(childEnv.PI_REX_AGENT_EXIT_FILE, built.exitSidecarFile);
     assert.equal(built.sentinelFile, join(options.artifactDir, "sentinel-run-1.done"));
     assert.equal(readFileSync(built.sentinelFile, "utf8"), "0\n");
     assert.equal(stdout, "");
     assert.equal(built.activityFile, join(options.artifactDir, "activity-run-1.json"));
     assert.equal(childEnv.PI_REX_AGENT_ACTIVITY_FILE, built.activityFile);
+
+    // Single skill runs in a single turn with no prelude turns
+    const singleSkill = runScript({ ...launchOptions(), skills: "review" });
+    assert.equal(singleSkill.args.at(-1), `/skill:review ${options.prompt}`);
+    assert.equal(singleSkill.childEnv.PI_REX_AGENT_PRELUDE_TURNS, undefined);
   });
 
-  it("launches a worktree with standard flags and does not create or rewrite project settings", () => {
+  it("launches a worktree with PI_REX_AGENT_WORKTREE=1, keeps rex_agent_ping, and resolves relative PI_BIN", () => {
     const cwd = join(root, "worktree");
     mkdirSync(cwd);
     const override = join(binDir, "custom pi");
     writeFileSync(override, STUB, { mode: 0o700 });
-    process.env.PI_BIN = ` ${override} `;
+    const relOverride = relative(cwd, override);
+    assert.equal(resolvePiBin({ PI_BIN: relOverride }, cwd), override);
+    process.env.PI_BIN = ` ${relOverride} `;
     rmSync(join(binDir, "pi"));
     process.env.PI_CODING_AGENT_DIR = join(root, "parent agent");
-    const options = { ...launchOptions(), cwd, worktree: true, systemPromptMode: "replace" } as const;
+    const options = {
+      ...launchOptions(),
+      tools: "read, bash",
+      cwd,
+      parentCwd: cwd,
+      worktree: true,
+      systemPromptMode: "replace",
+    } as const;
     const { built, args, childEnv } = runScript(options, { OSC7577_TOKEN: "rex-token" });
     assert.equal(option(args, "--session"), options.sessionFile);
     assert.equal(option(args, "-e"), options.childEntryPath);
-    assert.ok(option(args, "--tools")?.includes("rex_agent_done"));
+    assert.deepEqual(new Set(option(args, "--tools")?.split(",")), new Set(["read", "bash", "rex_agent_done", "rex_agent_ping"]));
     assert.equal(option(args, "--model"), options.model);
     assert.equal(option(args, "--thinking"), options.thinking);
     assert.equal(readFileSync(option(args, "--system-prompt")!, "utf8"), options.identity);
@@ -137,6 +155,7 @@ describe("buildPiCommand", () => {
     assert.equal(childEnv.PWD, cwd);
     assert.equal(childEnv.PI_CODING_AGENT_DIR, process.env.PI_CODING_AGENT_DIR);
     assert.equal(childEnv.OSC7577_TOKEN, "rex-token");
+    assert.equal(childEnv.PI_REX_AGENT_WORKTREE, "1");
     assert.equal(built.piToolPolicy.worktree, true);
 
     const settings = join(cwd, ".pi", "settings.json");
@@ -147,8 +166,8 @@ describe("buildPiCommand", () => {
     assert.equal(readFileSync(settings, "utf8"), '{"extensions":["existing.ts"]}\n');
   });
 
-  it("launches the seeded fork with an @file task and no system-prompt override", () => {
-    const options = { ...launchOptions(), fork: true, tools: undefined };
+  it("launches the seeded fork with an @file task, session byte offset, and no system-prompt override", () => {
+    const options = { ...launchOptions(), fork: true, tools: undefined, initialSessionBytes: 128 };
     const parentSessionFile = join(root, "parent.jsonl");
     const entry = { type: "message", id: "message-1", parentId: null, message: { role: "user", content: "Context" } };
     writeFileSync(parentSessionFile, [JSON.stringify({ type: "session", version: 3, id: "parent" }), JSON.stringify(entry), ""].join("\n"));
@@ -159,12 +178,13 @@ describe("buildPiCommand", () => {
     assert.equal(header.parentSession, parentSessionFile);
     assert.deepEqual(message, entry);
 
-    const { args } = runScript(options);
+    const { args, childEnv } = runScript(options);
     assert.equal(option(args, "--session"), options.sessionFile);
     assert.equal(option(args, "--model"), options.model);
     assert.equal(option(args, "--tools"), undefined);
     assert.equal(option(args, "--system-prompt"), undefined);
     assert.equal(option(args, "--append-system-prompt"), undefined);
+    assert.equal(childEnv.PI_REX_AGENT_SESSION_OFFSET, "128");
     assertPrompt(args, options.artifactDir, options.prompt);
     assert.equal(readFileSync(options.sessionFile, "utf8"), seeded);
   });
@@ -174,9 +194,10 @@ describe("buildPiCommand", () => {
     const savedPolicy = {
       tools: "read,rex_agent_done,rex_agent_ping",
       denyTools: ["rex_agent", "write"],
-      spawningDenied: true,
       worktree: false,
       agent: "scout",
+      cwd: root,
+      mode: "interactive" as const,
     };
     writeLaunchPolicy(sessionFile, savedPolicy);
     const { built, args, childEnv } = runScript({
@@ -205,6 +226,7 @@ describe("buildPiCommand", () => {
     assert.equal(childEnv.PI_REX_AGENT_MODE, "interactive");
     assert.equal(childEnv.PI_REX_AGENT_CLOSE_ON_DONE, "0");
     assert.equal(childEnv.PI_REX_AGENT_ACCEPT_CMD, "npm test");
+    assert.equal(childEnv.PI_REX_AGENT_EXIT_FILE, join(artifactDir, "exit-resume-1.json"));
   });
 
   it("launches the PATH-only Pi with fresh Rex exports and records its failing exit", () => {
@@ -228,8 +250,10 @@ describe("buildPiCommand", () => {
       PI_REX_AGENT_CLOSE_ON_DONE: "1",
       PI_REX_AGENT_DEPTH: "2",
       PI_REX_AGENT_SESSION: options.sessionFile,
+      PI_REX_AGENT_EXIT_FILE: built.exitSidecarFile,
       PI_REX_AGENT_ACTIVITY_FILE: built.activityFile,
       PI_REX_AGENT_ACCEPT_CMD: options.acceptCommand,
+      PI_REX_AGENT_ACCEPT_TIMEOUT_MS: "45000",
     });
     assert.equal(childEnv.PI_DENY_TOOLS, "rex_agent,edit");
     assert.equal(childEnv.OSC7577_TOKEN, undefined);
